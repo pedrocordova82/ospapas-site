@@ -65,10 +65,7 @@ export function adminConfig(env: Env = process.env) {
   if (env.POC_PREPARE_SCHEMA !== undefined && env.POC_PREPARE_SCHEMA !== '0') {
     throw new Error('Use npm run db:prepare para preparar um banco descartável.')
   }
-  const database = postgresURL(env.DATABASE_URL)
-  if (environment === 'dev' && (!loopback.has(database.hostname) || database.search)) {
-    throw new Error('DEV exige PostgreSQL no loopback sem parâmetros na URL.')
-  }
+  const database = environment === 'dev' ? disposableDatabaseURL(env.DATABASE_URL) : postgresURL(env.DATABASE_URL)
   const secret = env.PAYLOAD_SECRET
   if (!secret || secret.trim().length < 32) {
     throw new Error('Configure PAYLOAD_SECRET com pelo menos 32 caracteres.')

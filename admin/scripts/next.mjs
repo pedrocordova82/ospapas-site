@@ -1,5 +1,5 @@
-import { existsSync } from 'node:fs'
-import { loadEnvFile } from 'node:process'
+import { existsSync, readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
 import { adminConfig } from '../src/config.ts'
 
 const root = new URL('../', import.meta.url)
@@ -11,8 +11,16 @@ if (nextEnvFiles.some(file => existsSync(new URL(file, root)))) {
 }
 
 const localEnv = new URL('.env.poc', root)
-if ((!process.env.ADMIN_ENV || process.env.ADMIN_ENV === 'dev') && existsSync(localEnv)) {
-  loadEnvFile(localEnv)
+if ((process.env.ADMIN_ENV === undefined || process.env.ADMIN_ENV === 'dev') && existsSync(localEnv)) {
+  const source = readFileSync(localEnv, 'utf8')
+  const local = parseEnv(source)
+  const declarations = source.match(/^[\t ]*(?:export[\t ]+)?ADMIN_ENV[\t ]*=/gm)
+  if (local.ADMIN_ENV !== 'dev' || declarations?.length !== 1) {
+    throw new Error('.env.poc deve declarar ADMIN_ENV=dev uma única vez.')
+  }
+  for (const [key, value] of Object.entries(local)) {
+    process.env[key] ??= value
+  }
 }
 
 adminConfig()

@@ -23,7 +23,7 @@ Use Node.js **24.22.3 ou superior da série 24**, npm, PostgreSQL local e `psql`
 
 Em `admin/`, execute `npm ci` e copie `.env.example` para `.env.poc`. Preencha somente valores fictícios e locais. Use uma senha fictícia com pelo menos 16 caracteres e e-mail no domínio `example.invalid`. Gere um segredo Payload local e, se ensaiar recuperação, uma chave diferente de 32 bytes codificada como 64 caracteres hexadecimais. Mantenha os valores fora de Git e de logs.
 
-Em um **cluster descartável, separado e ligado apenas ao loopback**, crie uma base vazia com nome `ospapas_poc_*`, um papel local dedicado e credenciais explícitas na URL. Na sessão desse cluster, use a marca abaixo para a base fictícia previamente criada. A preparação verifica endereço, nome e marca no PostgreSQL real antes de escrever. Fora do cluster descartável, mantenha a marca ausente.
+Em um **cluster descartável, separado e ligado apenas ao loopback**, crie uma base vazia com nome `ospapas_poc_*`, um papel local dedicado e credenciais explícitas na URL. Na sessão desse cluster, use a marca abaixo para a base fictícia previamente criada. A preparação verifica endereço, nome e marca antes de escrever. O pool do Payload também confirma endereço e marca em cada conexão DEV, antes de entregar a conexão ao adaptador. Fora do cluster descartável, mantenha a marca ausente.
 
 ```sql
 COMMENT ON DATABASE ospapas_poc_dev IS 'ospapas-poc-disposable';
@@ -45,7 +45,7 @@ Antes de acionar publicação ou uma mutação de autoridade, disponibilize no M
 | Variável | Uso |
 | --- | --- |
 | `ADMIN_ENV` | Obrigatória, com valores exatos `dev`, `hml` ou `prd`. DEV usa recursos descartáveis locais. HML e PRD têm destinos e credenciais próprios e não executam operações experimentais. O modo `NODE_ENV=production` do Next.js é usado também em builds DEV. |
-| `DATABASE_URL`, `PAYLOAD_SECRET` | Privadas e obrigatórias. URL PostgreSQL com banco explícito e segredo com pelo menos 32 caracteres. DEV usa loopback e URL sem opções adicionais. Operações experimentais exigem banco marcado e credenciais explícitas. |
+| `DATABASE_URL`, `PAYLOAD_SECRET` | Privadas e obrigatórias. URL PostgreSQL com banco explícito e segredo com pelo menos 32 caracteres. DEV exige loopback, nome `ospapas_poc_*`, credenciais explícitas, URL sem opções adicionais e marca confirmada pelo PostgreSQL. HML e PRD usam as bases próprias e dispensam a marca experimental. |
 | `NODE_ENV`, `PORT`, `HOSTNAME` | Configuração de runtime definida pelo Node.js/Next.js. Em execução standalone local, use `HOSTNAME=127.0.0.1` e uma porta disponível. |
 | `POC_PREPARE_SCHEMA` | A preparação é exclusiva de `db:prepare`, após verificação do destino. Se a variável legada existir, somente o valor inativo `0` é aceito. O backend normal inicia com atualização automática de esquema desativada. |
 | `POC_ADMIN_EMAIL`, `POC_ADMIN_PASSWORD` | Conta fictícia inicial, criada por `db:prepare` quando ainda não houver usuários. O bootstrap tem uma autorização interna e fica fora do fluxo normal da API. |
@@ -56,7 +56,7 @@ Antes de acionar publicação ou uma mutação de autoridade, disponibilize no M
 | `POC_RECOVERY_MAINTENANCE`, `POC_RECOVERY_DB_TOOLS`, `POC_RECOVERY_DATABASE_URL` | Backup exige confirmação `1` após pausar escritores. Caminho opcional das ferramentas PostgreSQL e URL do destino vazio, isolado e marcado para restauração. |
 | `POC_RECOVERY_INVALID_TEST_URL`, `POC_RECOVERY_JOURNAL_TEST_URL` | Bancos descartáveis separados para os testes de segurança e consistência. |
 
-O wrapper do Next carrega `.env.poc` em DEV e recusa os arquivos que o Next carregaria e poderia copiar ao standalone, como `.env` e `.env.production`. Em HML e PRD, a configuração virá das variáveis do processo. Mantenha banco, chaves e credenciais em configuração privada. A superfície pública usa somente o contrato de publicação e seus campos permitidos. Atualização automática de esquema e emuladores permanecem bloqueados fora dos ensaios autorizados. A fundação atual ainda depende de migrações definitivas e adaptadores homologados.
+Para carregar `.env.poc`, o wrapper do Next exige uma única declaração `ADMIN_ENV=dev` no arquivo, mesmo quando a variável ainda estiver ausente no processo. Em HML e PRD, o wrapper usa as variáveis do processo e ignora `.env.poc`. O wrapper recusa arquivos que o Next carregaria e poderia copiar ao standalone, como `.env` e `.env.production`. Mantenha banco, chaves e credenciais em configuração privada. A superfície pública usa somente o contrato de publicação e seus campos permitidos. Atualização automática de esquema e emuladores permanecem bloqueados fora dos ensaios autorizados. A fundação atual ainda depende de migrações definitivas e adaptadores homologados.
 
 ## Comandos e testes
 
@@ -70,9 +70,11 @@ O wrapper do Next carrega `.env.poc` em DEV e recusa os arquivos que o Next carr
 | `typecheck`, `lint`, `test:config` | Tipagem, lint e validações específicas de configuração e bloqueio dos caminhos experimentais. |
 | `test:integration`, `test:media`, `test:publication`, `test:security`, `test:consistency` | Regressão de acesso, mídia, publicação, segurança e consistência. Execute após `build`, com bases descartáveis, prefixos novos e destinos de recuperação preparados conforme cada suíte. |
 
+A suíte de acesso alterna temporariamente a marca do banco descartável para verificar a recusa do runtime sobre um esquema preenchido. Use o papel proprietário da base de teste.
+
 A suíte de mídia simula estados legados e escritas concorrentes com um papel de fixture. Somente no cluster descartável do ensaio, esse papel precisa de permissão de `SET` sobre `session_replication_role`. Use papéis separados para o runtime hospedado e a recuperação.
 
-Para iniciar o standalone, disponibilize `.next/static` em `.next/standalone/.next/static` e execute `node .next/standalone/server.js`, passando a configuração DEV pelo processo. Antes de distribuir um artefato, verifique a ausência de arquivos `.env*` e dos valores de configuração privada nele. `/healthz` indica que o processo responde. Valide também a rota administrativa com a conexão configurada. [Empacotamento e ensaios](../ADMIN_POC_REPORT.md)
+Para iniciar o standalone, disponibilize `.next/static` em `.next/standalone/.next/static` e execute `node .next/standalone/server.js`, passando a configuração DEV pelo processo. Antes de distribuir um artefato, verifique a ausência de arquivos `.env*` e dos valores de configuração privada nele. O build local pode usar uma URL DEV válida sem banco disponível. `/healthz` indica que o processo responde, inclusive quando a conexão é recusada. Valide também a rota administrativa com o banco marcado. [Empacotamento e ensaios](../ADMIN_POC_REPORT.md)
 
 ## Próximas atividades da fundação
 

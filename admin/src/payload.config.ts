@@ -1,7 +1,7 @@
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { APIError, buildConfig } from 'payload'
 import { adminConfig } from './config.ts'
-import { assertDisposableDatabase } from './experimental.ts'
+import { assertDisposableDatabase, assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from './experimental.ts'
 import { collections } from './access/collections.ts'
 
 import { publicacoes } from './publication/queue.ts'
@@ -11,7 +11,7 @@ import { auditDenial, databaseConflict, protectCollection, readAudit } from './s
 import { assertOperational, prepareSecurity } from './security/database.ts'
 import { bindSecurityTransactions } from './security/coordination.ts'
 
-function createConfig(database: URL, secret: string, prepareSchema: boolean) {
+function createConfig({ database, environment, secret }: ReturnType<typeof adminConfig>, prepareSchema: boolean) {
   return buildConfig({
     admin: { user: 'users' },
     collections: [...collections, midias, publicacoes].map(protectCollection),
@@ -32,7 +32,16 @@ function createConfig(database: URL, secret: string, prepareSchema: boolean) {
       bindSecurityTransactions(payload)
     },
     db: postgresAdapter({
-      pool: { connectionString: database.href, max: 3, connectionTimeoutMillis: 5_000 },
+      pool: {
+        connectionString: database.href,
+        max: 3,
+        connectionTimeoutMillis: 5_000,
+        // O pool verifica cada conexão DEV antes de entregá-la ao adaptador.
+        onConnect: environment === 'dev' ? async client => {
+          const { rows: [row] } = await client.query<{ identity: string }>(disposableDatabaseIdentityQuery)
+          assertDisposableDatabaseIdentity(database, row?.identity)
+        } : undefined,
+      },
       transactionOptions: { isolationLevel: 'serializable' },
       push: prepareSchema,
       disableCreateDatabase: true,
@@ -44,10 +53,9 @@ function createConfig(database: URL, secret: string, prepareSchema: boolean) {
 }
 
 export async function experimentalSchemaConfig() {
-  const { database, secret } = adminConfig()
-  const disposable = await assertDisposableDatabase(database.href)
-  return createConfig(disposable, secret, true)
+  const config = adminConfig()
+  const database = await assertDisposableDatabase(config.database.href)
+  return createConfig({ ...config, database }, true)
 }
 
-const { database, secret } = adminConfig()
-export default createConfig(database, secret, false)
+export default createConfig(adminConfig(), false)
