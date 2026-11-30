@@ -1,3 +1,4 @@
+import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes } from 'node:crypto'
@@ -9,15 +10,14 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createLocalReq, getPayload, type Payload } from 'payload'
+import { postgres, query } from '../src/security/recovery-db.ts'
 
 type Doc = { id: number; [key: string]: unknown }
 type Page = { docs: Doc[]; totalDocs: number; totalPages: number }
 type Session = { token: string; user: Doc }
 type Content = 'regionais' | 'membros' | 'agenda' | 'eventos' | 'diretoria' | 'users'
 
-const { DATABASE_URL, POC_ADMIN_EMAIL, POC_ADMIN_PASSWORD } = process.env
-const database = new URL(DATABASE_URL ?? 'postgresql://invalid')
-assert.ok(['postgres:', 'postgresql:'].includes(database.protocol) && ['localhost', '127.0.0.1', '[::1]'].includes(database.hostname), 'Use PostgreSQL descartável no loopback.')
+const { POC_ADMIN_EMAIL, POC_ADMIN_PASSWORD } = process.env
 assert.ok(POC_ADMIN_EMAIL && POC_ADMIN_PASSWORD)
 const password = randomBytes(24).toString('hex')
 const suffix = randomBytes(4).toString('hex')
@@ -119,6 +119,7 @@ async function stop() {
 }
 
 before(async () => {
+  await assertDisposableDatabase()
   const { default: config } = await import('../src/payload.config.ts')
   payload = await getPayload({ config })
   assert.equal((await payload.count({ collection: 'users', overrideAccess: true })).totalDocs, 1, 'Prepare um banco vazio para cada execução.')
@@ -378,4 +379,42 @@ test('Reinício do standalone preserva dados e autorização; pool local permane
   const { pool } = payload.db as unknown as { pool: { options: { max: number }; totalCount: number } }
   assert.equal(pool.options.max, 3)
   assert.ok(pool.totalCount <= 3)
+})
+
+
+test('Standalone DEV recusa banco com esquema compatível sem a marca e preserva o health check', async () => {
+  await stop()
+  const database = await assertDisposableDatabase()
+  const dir = await mkdtemp(join(tmpdir(), 'ospapas-marca-teste-'))
+  try {
+    const run = await postgres(database, dir)
+    const name = database.pathname.slice(1)
+    const snapshot = () => query(run, `SELECT json_build_object(
+      'contas', (SELECT json_agg(users ORDER BY id) FROM users),
+      'sessoes', (SELECT json_agg(users_sessions ORDER BY id) FROM users_sessions),
+      'unidades', (SELECT json_agg(regionais ORDER BY id) FROM regionais),
+      'auditoria', (SELECT count(*) FROM poc_audit),
+      'extensoes', (SELECT json_agg(extname ORDER BY extname) FROM pg_extension),
+      'schema', (SELECT json_agg(columns ORDER BY table_name, ordinal_position)
+        FROM information_schema.columns WHERE table_schema = 'public')
+    )`)
+    const before = await snapshot()
+    await query(run, `COMMENT ON DATABASE "${name}" IS NULL`)
+    try {
+      await start()
+      await denied(await api('users/login', undefined, 'POST', {
+        email: POC_ADMIN_EMAIL, password: POC_ADMIN_PASSWORD,
+      }), [500])
+      await denied(await api('regionais', geral, 'POST', {
+        nome: 'Unidade fictícia que não deve ser gravada', tipo: 'regional', slug: 'recusa-marca',
+      }), [500])
+      assert.deepEqual(await json(await fetch(base + '/healthz')), { status: 'ok' })
+      assert.equal(await snapshot(), before)
+    } finally {
+      await stop()
+      await query(run, `COMMENT ON DATABASE "${name}" IS 'ospapas-poc-disposable'`)
+    }
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
 })

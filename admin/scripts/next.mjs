@@ -1,10 +1,27 @@
-import { existsSync } from 'node:fs'
-import { loadEnvFile } from 'node:process'
+import { existsSync, readFileSync } from 'node:fs'
+import { parseEnv } from 'node:util'
+import { adminConfig } from '../src/config.ts'
 
-const localEnv = new URL('../.env.poc', import.meta.url)
+const root = new URL('../', import.meta.url)
+const nextEnvFiles = ['.env', '.env.local', '.env.development', '.env.development.local',
+  '.env.production', '.env.production.local', '.env.test', '.env.test.local']
 
-if (existsSync(localEnv)) {
-  loadEnvFile(localEnv)
+if (nextEnvFiles.some(file => existsSync(new URL(file, root)))) {
+  throw new Error('Remova os arquivos .env carregados pelo Next.js. Use .env.poc em DEV ou variáveis do processo.')
 }
 
+const localEnv = new URL('.env.poc', root)
+if ((process.env.ADMIN_ENV === undefined || process.env.ADMIN_ENV === 'dev') && existsSync(localEnv)) {
+  const source = readFileSync(localEnv, 'utf8')
+  const local = parseEnv(source)
+  const declarations = source.match(/^[\t ]*(?:export[\t ]+)?ADMIN_ENV[\t ]*=/gm)
+  if (local.ADMIN_ENV !== 'dev' || declarations?.length !== 1) {
+    throw new Error('.env.poc deve declarar ADMIN_ENV=dev uma única vez.')
+  }
+  for (const [key, value] of Object.entries(local)) {
+    process.env[key] ??= value
+  }
+}
+
+adminConfig()
 await import('../node_modules/next/dist/bin/next')
