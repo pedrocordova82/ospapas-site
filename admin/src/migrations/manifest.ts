@@ -6,4 +6,5 @@ export const migrationNames = [
   '20261201_130211_tipos_unidade',
   '20261201_130212_organizacao',
   '20261201_130213_autoridade_midias',
+  '20261201_130214_pessoas',
 ] as const

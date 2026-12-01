@@ -65,7 +65,7 @@ Exibir indicadores de conteúdo relevantes, próximos eventos, atividades admini
 
 **Campos.** Nome de exibição, cargo, ordem de exibição e situação ativo/inativo são obrigatórios. Patente, unidade regional e vínculo com um membro regional são opcionais. A fotografia é obrigatória para publicação.
 
-**Operações.** Permitir ao Geral criar, editar, desativar e reativar diretores, substituir fotos, ordenar cartões com controles acessíveis e reaproveitar dados e fotos de um membro vinculado. Vários diretores podem exercer o mesmo cargo. A retirada da Diretoria preserva o cadastro regional do membro. Alterações regionais em membros ou mídias compartilhadas devem preservar os dados e a mídia publicados na Diretoria até uma ação autorizada do Geral.
+**Operações.** Permitir ao Geral criar, editar, desativar e reativar diretores, substituir fotos, ordenar cartões com controles acessíveis e reaproveitar por ação explícita dados de um membro vinculado e utilizar sua foto somente com referência nacional protegida e revogável globalmente. Vários diretores podem exercer o mesmo cargo. A retirada da Diretoria preserva o cadastro regional do membro. Alterações regionais em membros ou mídias compartilhadas devem preservar os dados e a mídia publicados na Diretoria até uma ação autorizada do Geral.
 
 ### RF-04 — Sedes e Regionais
 
@@ -90,7 +90,9 @@ Validar os dados de contato e as URLs externas e gerar automaticamente o link do
 
 **Campos.** Nome de exibição ou apelido, patente, unidade regional, ordem de exibição e situação ativo/inativo são obrigatórios. Cargo ou função é opcional. A fotografia é obrigatória para publicação.
 
-**Operações.** Criar, editar, substituir fotos, ordenar cartões manualmente, desativar e reativar membros. Transferências entre unidades são exclusivas do Geral. Tratar patente e cargo como campos distintos. Exemplo de exibição pública com nome Kátia, cargo Diretora e patente Cardeal: **Kátia — Diretora - Cardeal**. Dispensar informações pessoais desnecessárias, como CPF, RG e endereço residencial.
+**Operações.** Criar, editar, substituir fotos, ordenar cartões manualmente, desativar e reativar membros. Transferências entre unidades são exclusivas do Geral e preservam a identidade e os vínculos nacionais. Resolver vínculos de representação e substituir ou desvincular a foto incompatível antes de concluir a mudança de titularidade. Tratar patente e cargo como campos distintos. Exemplo de exibição pública com nome Kátia, cargo Diretora e patente Cardeal: **Kátia — Diretora - Cardeal**. Dispensar informações pessoais desnecessárias, como CPF, RG e endereço residencial.
+
+O catálogo dinâmico de patentes é gerenciado pelo Geral. O Regional consulta os dados necessários ao cadastro. Nômade, Cardeal, Bispo, Bispa e Padre são os registros oficiais iniciais. Código estável, ordem de exibição e situação compõem o catálogo. A inativação preserva vínculos históricos e impede novas atribuições. Patentes e sua ordem não conferem autoridade administrativa.
 
 ### RF-06 — Agenda
 

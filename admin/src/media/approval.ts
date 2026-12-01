@@ -15,3 +15,14 @@ export function eligiblePoster(
     typeof image.otimizado === 'string' && image.otimizado.trim().length > 0 &&
     (!forPublication || (image.publicado === true && validAlt(image.alt)))
 }
+
+export function approvedPhoto(
+  image: Record<string, unknown> | null | undefined,
+  regional: number | undefined,
+  contextualAlt?: unknown,
+) {
+  if (!eligiblePoster(image, regional, true) || !validAlt(image.alt)) return
+  const alt = contextualAlt == null || contextualAlt === '' ? image.alt : contextualAlt
+  if (!validAlt(alt)) return
+  return { source: image.otimizado, alt: alt.trim() }
+}

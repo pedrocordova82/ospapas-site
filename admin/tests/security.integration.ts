@@ -128,7 +128,7 @@ function submit(token: string, acao: 'publicar' | 'revogar', fields: object) {
 }
 
 const selection = (colecao: string, { id }: Doc) => ({ colecao, id })
-const publishMember = (token = regional) => submit(token, 'publicar', { registros: [selection('membros', member)] })
+const publishAgenda = (token = regional) => submit(token, 'publicar', { registros: [selection('agenda', agenda)] })
 
 async function run(status = 'publicado') {
   const result = await publishOnce(payload)
@@ -176,7 +176,7 @@ before(async () => {
   await write('users', general, { nome: 'Operador fictício', email: 'regional-beta@example.invalid', perfil: 'regional', regional: otherUnit.id, password })
   regional = await login(String(author.email))
   other = await login('regional-beta@example.invalid')
-  member = await write('membros', regional, { titulo: 'Nome pessoal fictício da auditoria' })
+  member = await write('membros', regional, { patente: 2, ordem: 0, titulo: 'Nome pessoal fictício da auditoria' })
   agenda = await write('agenda', regional, { titulo: 'Agenda segura', _status: 'published' })
   await write(`agenda/${agenda.id}?draft=true`, regional, { titulo: 'Revisão de agenda privada', _status: 'draft' }, 'PATCH')
   const bytes = await sharp({ create: { width: 40, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()
@@ -200,7 +200,7 @@ before(async () => {
   await write(`regionais/${otherUnit.id}`, other, { sobre: 'Descrição fictícia de Beta', capaMidia: otherCover.id }, 'PATCH')
   await submit(general, 'publicar', { registros: [selection('sedes', unit), selection('sedes', otherUnit)] })
   await run()
-  await submit(regional, 'publicar', { registros: [selection('eventos', event), selection('membros', member), selection('agenda', agenda)] })
+  await submit(regional, 'publicar', { registros: [selection('eventos', event), selection('agenda', agenda)] })
   await run()
 })
 
@@ -236,7 +236,7 @@ test('Auditoria registra autoria, aprovação e publicação com leitura restrit
 
 test('Conta Regional de unidade desativada perde login, acesso de conteúdo e publicação pendente', async () => {
   const previous = await store.pointer()
-  const pending = await publishMember()
+  const pending = await publishAgenda()
   const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: 'yellow' } }).png().toBuffer()
   const reserved = await json<{ id: number; uuid: string }>(api('midias/reserva', regional, 'POST', {
     arquivo: 'suspenso.png', tipo: 'imagem', tamanho: png.length,
@@ -278,7 +278,7 @@ test('Mudanças de perfil e lotação invalidam credenciais emitidas anteriormen
 })
 
 test('Transferências concorrentes e edição com revisão antiga devolvem conflito sem auditoria de sucesso indevida', async () => {
-  const candidate = await write('membros', regional, { titulo: 'Transferência concorrente fictícia' })
+  const candidate = await write('membros', regional, { patente: 2, ordem: 0, titulo: 'Transferência concorrente fictícia' })
   const path = `membros/${candidate.id}`
   const prior = await json<Doc>(api(path, general), 200)
   const revision = { 'If-Match': JSON.stringify(prior.updatedAt) }
@@ -320,7 +320,7 @@ test('Revogação de aprovação de mídia entre preparo e ativação mantém a 
 
 test('Perda da conexão antes da escrita preserva o manifesto e permite retomar com autorização vigente', async () => {
   const previous = await store.pointer()
-  const job = await publishMember()
+  const job = await publishAgenda()
   const interrupted = await publishOnce(payload, 'dev', { beforeActivate: interruptPublisher })
   assert.equal(interrupted?.status, 'processando')
   assert.deepEqual(await store.pointer(), previous)
@@ -331,7 +331,7 @@ test('Perda da conexão antes da escrita preserva o manifesto e permite retomar 
 })
 
 test('Resposta perdida após escrita no Moto é reconciliada sem regravar o manifesto', async () => {
-  const job = await publishMember()
+  const job = await publishAgenda()
   const apiClient = storage().client
   const name = 'perdaRespostaManifesto'
   apiClient.middlewareStack.add((next, context) => async args => {
@@ -357,7 +357,7 @@ test('Resposta perdida após escrita no Moto é reconciliada sem regravar o mani
 
 test('Após perder a conexão durante a ativação, a barreira invalida a escrita atrasada antes de confirmar revogação', async () => {
   const previous = await store.pointer()
-  const job = await publishMember()
+  const job = await publishAgenda()
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const apiClient = storage().client
@@ -413,7 +413,7 @@ async function captureBackup() {
 }
 
 test('Backup real guarda banco comprimido, registros e objetos referenciados com autenticação criptográfica', async () => {
-  await publishMember()
+  await publishAgenda()
   archivedRelease = (await publicManifest()).ativa.id
   recovery = await captureBackup()
   assert.ok(recovery.dumpBytes > 0 && recovery.objects >= 16)

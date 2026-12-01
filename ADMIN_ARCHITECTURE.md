@@ -78,6 +78,8 @@ flowchart LR
 
 Em registros históricos, preservar a precisão conhecida da data. Cada compromisso ou evento regional tem uma origem única para as páginas geral e regional. Atentar para autorizações de mídia com crianças ou pessoas vulneráveis. Coletar apenas dados pessoais necessários. O MVP tem o escopo da especificação, com notícias, avisos e publicações editoriais reservados a evolução futura. [RF-06 a RF-09, RN-12 a RN-15 e critérios de aceite](ADMIN_PROJECT_SPEC.md)
 
+O catálogo de patentes preserva código, identidade e vínculos históricos. A atribuição valida patente ativa sob bloqueio. A representação usa chave estrangeira composta para membro e unidade. A transferência coordenada preserva o ID e exige resolução das referências incompatíveis. A Diretoria guarda dados reaproveitados em campos nacionais próprios. O contrato v1 mantém leitura e revogação das releases existentes e bloqueia novas projeções de pessoas que omitiriam campos obrigatórios. Reuso de fotografia regional na Diretoria depende de uma referência nacional protegida com rastreabilidade de revogação global. [Modelo de domínio](ADMIN_DOMAIN_MODEL.md)
+
 ## 4. Mídia
 
 O servidor reserva cota, vincula a autorização de envio à conta e à titularidade nacional ou regional e expira a reserva de uso único em cinco minutos. O envio fica privado. Validar bytes, tipo real, tamanho, integridade e dimensões antes de gerar derivados. A fila PostgreSQL retoma processamento, com até seis tentativas por mídia na PoC. O original permanece privado e imutável. Somente derivados aprovados são projetados em releases. As prévias privadas exigem autorização. [Mídias](ADMIN_POC_MEDIA_REPORT.md) · [Publicação](ADMIN_POC_PUBLICATION_REPORT.md)

@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Payload } from 'payload'
 import { relationID } from '../access/policies.ts'
-import { eligiblePoster } from '../media/approval.ts'
+import { approvedPhoto } from '../media/approval.ts'
 import { limits, mediaPool } from '../media/model.ts'
 import { fetchFile } from '../media/storage.ts'
 import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
@@ -43,18 +43,15 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
     `, [id])
     return asset
   }
-  const image = async (id: number, regional: number | undefined) => {
-    const asset = await load(id)
-    if (!eligiblePoster(asset, regional, true) || typeof asset.alt !== 'string') {
-      throw new Refusal('midia_invalida')
-    }
-    return { source: asset.otimizado, alt: asset.alt.trim() }
+  const image = async (id: number, regional: number | undefined, contextualAlt?: string) => {
+    const reference = approvedPhoto(await load(id), regional, contextualAlt)
+    if (!reference) throw new Refusal('midia_invalida')
+    return reference
   }
   for (const record of selected) {
     const dependencies: Approved = {}
     if (record.capa) {
-      dependencies.capa = await image(record.capa, record.unidade)
-      if (record.colecao === 'sedes' && record.altCapa) dependencies.capa.alt = record.altCapa
+      dependencies.capa = await image(record.capa, record.unidade, record.colecao === 'sedes' ? record.altCapa : undefined)
     }
     if (record.video) {
       const asset = await load(record.video)

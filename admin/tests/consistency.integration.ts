@@ -135,8 +135,9 @@ before(async () => {
   await workOnce(payload)
   await request(`midias/${cover.uuid}/publicar`, 200, regional, { alt: 'Quadrado roxo fictício' })
   await request(`regionais/${sede.id}`, 200, regional, { sobre: 'Unidade de teste', capaMidia: cover.id }, 'PATCH')
-  member = (await request<{ doc: Doc }>('membros', 201, regional, { titulo: 'Membro fictício de consistência' })).doc
-  records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'membros', id: member.id }]
+  member = (await request<{ doc: Doc }>('membros', 201, regional, { patente: 2, ordem: 0, titulo: 'Membro fictício de consistência' })).doc
+  const event = (await request<{ doc: Doc }>('eventos', 201, regional, { titulo: 'Evento de consistência' })).doc
+  records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'eventos', id: event.id }]
 })
 
 after(async () => {
@@ -238,7 +239,7 @@ test('Primeira ativação vencedora com resposta perdida é reconciliada sem alt
 
 test('Revogação liga o evento idempotente só no CAS e preserva a ordem dos alvos', async () => {
   const original = await store.pointer()
-  const job = await revoke(stableID('membros', member.id))
+  const job = await revoke(stableID('eventos', records[1].id))
   const failed = await publishOnce(payload, 'dev', {
     beforeActivate: async () => { throw new Error('Preparo interrompido no teste.') },
   })
