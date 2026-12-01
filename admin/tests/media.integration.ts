@@ -1,3 +1,4 @@
+import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -320,7 +321,7 @@ test('Seleção de instante troca apenas o pôster; imagem personalizada respeit
 })
 
 async function persistLegacyMediaFixture(statement: string, values: unknown[]) {
-  const client = await mediaPool(payload).connect()
+  const client = await connectFixture(payload)
   try {
     await client.query('BEGIN')
     await client.query("SET LOCAL session_replication_role = 'replica'")
@@ -330,7 +331,7 @@ async function persistLegacyMediaFixture(statement: string, values: unknown[]) {
     await client.query('ROLLBACK')
     throw error
   } finally {
-    client.release()
+    await client.end()
   }
 }
 
@@ -384,7 +385,7 @@ test('Publicação concorrente revalida a seleção e a aprovação depois das t
     { sql: 'UPDATE midias SET publicado = false WHERE id = $1', values: [approvedPoster.id] },
   ]
   for (const change of changes) {
-    const holder = await pool.connect()
+    const holder = await connectFixture(payload)
     let publication: Promise<Response> | undefined
     try {
       await holder.query('BEGIN')
@@ -406,7 +407,7 @@ test('Publicação concorrente revalida a seleção e a aprovação depois das t
       assert.equal((await persisted(video)).publicado, false)
     } finally {
       await holder.query('ROLLBACK')
-      holder.release()
+      await holder.end()
       await publication?.catch(() => undefined)
       await pool.query('UPDATE midias SET posterior = $2 WHERE id = $1', [video.id, approvedPoster.id])
       await pool.query('UPDATE midias SET publicado = true WHERE id = $1', [approvedPoster.id])

@@ -65,6 +65,9 @@ export function adminConfig(env: Env = process.env) {
   if (env.POC_PREPARE_SCHEMA !== undefined && env.POC_PREPARE_SCHEMA !== '0') {
     throw new Error('Use npm run db:prepare para preparar um banco descartável.')
   }
+  if (env.PAYLOAD_DROP_DATABASE === 'true') {
+    throw new Error('Destruição de esquema pelo Payload está desativada.')
+  }
   const database = environment === 'dev' ? disposableDatabaseURL(env.DATABASE_URL) : postgresURL(env.DATABASE_URL)
   const secret = env.PAYLOAD_SECRET
   if (!secret || secret.trim().length < 32) {

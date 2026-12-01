@@ -1,6 +1,6 @@
 # Portal Administrativo do MC Os Papas
 
-O pacote privado `ospapas-admin` reúne o painel e a API do Payload CMS em Next.js App Router. O portal usa PostgreSQL e empacotamento Node.js standalone. O site institucional em `web/` tem arquivos, dependências e implantação independentes. Esta etapa consolida a fundação reaproveitada da PoC.
+O pacote privado `ospapas-admin` reúne o painel e a API do Payload CMS em Next.js App Router. O portal usa PostgreSQL e empacotamento Node.js standalone. O site institucional em `web/` tem arquivos, dependências e implantação independentes. A Etapa 04B versiona o esquema atual e separa os privilégios SQL.
 
 [Requisitos](../ADMIN_PROJECT_SPEC.md) · [Arquitetura e bloqueadores de produção](../ADMIN_ARCHITECTURE.md) · [Design System](../ADMIN_DESIGN_SYSTEM.md) · [Custos](../ADMIN_COST_ESTIMATE.md)
 
@@ -9,6 +9,7 @@ O pacote privado `ospapas-admin` reúne o painel e a API do Payload CMS em Next.
 | Caminho | O que existe | Classificação |
 | --- | --- | --- |
 | `src/app/`, `src/payload.config.ts`, `next.config.mjs` | Painel e API do Payload, conexão PostgreSQL, App Router e `/healthz` independente do banco. | Base reutilizável. O painel definitivo e a configuração do runtime hospedado ainda dependem de implementação e homologação. |
+| `src/migrations/`, `src/migrate-db.ts` | Migrações nativas do Payload, histórico em `payload_migrations` e execução sob lock de sessão. | Validado localmente em PostgreSQL 17.12. |
 | `src/config.ts` | Identidade explícita do ambiente, validação de configuração privada e validações de destinos locais. | Base reutilizável. Segredos são lidos no servidor. |
 | `src/access/` | Coleções de usuários, regionais, membros, Diretoria, Agenda e Eventos. Políticas de escopo, autorização por campo, vínculos, versões experimentais e proteção do último Geral. | Estrutura e controles reaproveitáveis. O modelo, as coleções do MVP e as políticas finais ainda exigem adaptação. |
 | `src/media/`, `src/publication/` | Coleções de mídia e publicações, armazenamento privado, Sharp/FFmpeg, filas PostgreSQL, workers, projeção, consumidor independente e releases. | Mecanismos validados experimentalmente. Os adaptadores S3 locais, as políticas de cotas e a entrega pública real exigem adaptação e validação. |
@@ -23,16 +24,26 @@ Use Node.js **24.22.3 ou superior da série 24**, npm, PostgreSQL local e `psql`
 
 Em `admin/`, execute `npm ci` e copie `.env.example` para `.env.poc`. Preencha somente valores fictícios e locais. Use uma senha fictícia com pelo menos 16 caracteres e e-mail no domínio `example.invalid`. Gere um segredo Payload local e, se ensaiar recuperação, uma chave diferente de 32 bytes codificada como 64 caracteres hexadecimais. Mantenha os valores fora de Git e de logs.
 
-Em um **cluster descartável, separado e ligado apenas ao loopback**, crie uma base vazia com nome `ospapas_poc_*`, um papel local dedicado e credenciais explícitas na URL. Na sessão desse cluster, use a marca abaixo para a base fictícia previamente criada. A preparação verifica endereço, nome e marca antes de escrever. O pool do Payload também confirma endereço e marca em cada conexão DEV, antes de entregar a conexão ao adaptador. Fora do cluster descartável, mantenha a marca ausente.
+Em um **cluster descartável, separado e ligado apenas ao loopback**, peça ao administrador local para criar as identidades e uma base vazia com nome `ospapas_poc_*`. Use credenciais explícitas nas URLs e marque as bases fictícias. A marca e o endereço são conferidos pela própria conexão do Payload em DEV, inclusive no comando de migração. As demais ferramentas experimentais mantêm a verificação de destino. Fora do cluster descartável, mantenha a marca ausente.
 
 ```sql
+CREATE ROLE ospapas_runtime NOLOGIN;
+CREATE ROLE migrador LOGIN;
+CREATE ROLE aplicacao LOGIN IN ROLE ospapas_runtime;
+CREATE ROLE restaurador LOGIN;
+CREATE DATABASE ospapas_poc_dev OWNER migrador;
+CREATE DATABASE ospapas_poc_restauro OWNER restaurador;
 COMMENT ON DATABASE ospapas_poc_dev IS 'ospapas-poc-disposable';
+COMMENT ON DATABASE ospapas_poc_restauro IS 'ospapas-poc-disposable';
 ```
+
+Defina as senhas localmente fora do histórico SQL, por exemplo com `\password` em uma sessão administrativa de `psql`. Use o grupo `ospapas_runtime` sem login e sem atributos elevados. Restrinja conexões de cada identidade às bases necessárias na configuração do cluster. Mantenha proprietário e restaurador fora da associação do papel de runtime. Configure `DATABASE_URL` com a identidade `aplicacao`; injete `DATABASE_MIGRATION_URL` com a identidade `migrador` apenas no comando de migração. Gere `DB_COORDINATION_KEY` de 32 bytes em hexadecimal, exclusiva por base e diferente de `PAYLOAD_SECRET` e da chave de backup. Injete-a por canal privado durante a migração e o runtime. Execute o primeiro bootstrap de dados separadamente com a conexão de runtime.
 
 Use o mesmo procedimento para os destinos vazios de recuperação, com nomes diferentes e outro papel. Use um prefixo e buckets exclusivos para cada ensaio. A validação de destino complementa a separação de credenciais e recursos. Mantenha bancos protegidos fora do cluster descartável, inclusive por túneis locais.
 
 ```sh
-npm run db:prepare
+npm run db:migrate
+npm run db:bootstrap
 npm run media:prepare
 npm run publication:prepare
 npm run dev
@@ -46,9 +57,11 @@ Antes de acionar publicação ou uma mutação de autoridade, disponibilize no M
 | --- | --- |
 | `ADMIN_ENV` | Obrigatória, com valores exatos `dev`, `hml` ou `prd`. DEV usa recursos descartáveis locais. HML e PRD têm destinos e credenciais próprios e não executam operações experimentais. O modo `NODE_ENV=production` do Next.js é usado também em builds DEV. |
 | `DATABASE_URL`, `PAYLOAD_SECRET` | Privadas e obrigatórias. URL PostgreSQL com banco explícito e segredo com pelo menos 32 caracteres. DEV exige loopback, nome `ospapas_poc_*`, credenciais explícitas, URL sem opções adicionais e marca confirmada pelo PostgreSQL. HML e PRD usam as bases próprias e dispensam a marca experimental. |
+| `DATABASE_MIGRATION_URL` | Privada. Conexão direta do proprietário, exclusiva do comando de migração, com identidade distinta e destino idêntico ao de runtime. |
+| `DB_COORDINATION_KEY` | Chave privada separada, 32 bytes em hexadecimal. Instalada pelo migrador e usada pelo coordenador para assinar as escritas protegidas. O usuário SQL de runtime não lê a cópia no banco. |
 | `NODE_ENV`, `PORT`, `HOSTNAME` | Configuração de runtime definida pelo Node.js/Next.js. Em execução standalone local, use `HOSTNAME=127.0.0.1` e uma porta disponível. |
-| `POC_PREPARE_SCHEMA` | A preparação é exclusiva de `db:prepare`, após verificação do destino. Se a variável legada existir, somente o valor inativo `0` é aceito. O backend normal inicia com atualização automática de esquema desativada. |
-| `POC_ADMIN_EMAIL`, `POC_ADMIN_PASSWORD` | Conta fictícia inicial, criada por `db:prepare` quando ainda não houver usuários. O bootstrap tem uma autorização interna e fica fora do fluxo normal da API. |
+| `POC_PREPARE_SCHEMA` | Se a variável legada existir, somente `0` é aceito. Atualização automática e `PAYLOAD_DROP_DATABASE=true` são bloqueadas. O runtime exige histórico completo e estruturas operacionais. |
+| `POC_ADMIN_EMAIL`, `POC_ADMIN_PASSWORD` | Conta fictícia inicial, criada por `db:bootstrap` quando ainda não houver usuários. O bootstrap tem uma autorização interna e fica fora do fluxo normal da API. |
 | `POC_S3_ENDPOINT`, `POC_S3_BUCKET`, `POC_S3_ACCESS_KEY`, `POC_S3_SECRET_KEY` | Emulador de mídia e destinos de publicação. Endpoint no loopback e credenciais fictícias explícitas. |
 | `POC_PUBLIC_ENV`, `POC_PUBLIC_PREFIX`, `POC_PUBLIC_ID_SECRET`, `POC_PUBLIC_PORT` | Namespace simulado, prefixo dos buckets, chave opcional para IDs públicos e porta do consumidor de demonstração. Em DEV, `hml` e `prd` podem designar namespaces no emulador. Nos ambientes protegidos, um namespace divergente é recusado. |
 | `POC_PG_CONNECTION_MODE`, `POC_FFMPEG`, `POC_FFPROBE` | Identificação do modo PostgreSQL e caminhos opcionais das ferramentas de mídia. Os caminhos com trava de sessão exigem conexão direta. |
@@ -56,23 +69,42 @@ Antes de acionar publicação ou uma mutação de autoridade, disponibilize no M
 | `POC_RECOVERY_MAINTENANCE`, `POC_RECOVERY_DB_TOOLS`, `POC_RECOVERY_DATABASE_URL` | Backup exige confirmação `1` após pausar escritores. Caminho opcional das ferramentas PostgreSQL e URL do destino vazio, isolado e marcado para restauração. |
 | `POC_RECOVERY_INVALID_TEST_URL`, `POC_RECOVERY_JOURNAL_TEST_URL` | Bancos descartáveis separados para os testes de segurança e consistência. |
 
-Para carregar `.env.poc`, o wrapper do Next exige uma única declaração `ADMIN_ENV=dev` no arquivo, mesmo quando a variável ainda estiver ausente no processo. Em HML e PRD, o wrapper usa as variáveis do processo e ignora `.env.poc`. O wrapper recusa arquivos que o Next carregaria e poderia copiar ao standalone, como `.env` e `.env.production`. Mantenha banco, chaves e credenciais em configuração privada. A superfície pública usa somente o contrato de publicação e seus campos permitidos. Atualização automática de esquema e emuladores permanecem bloqueados fora dos ensaios autorizados. A fundação atual ainda depende de migrações definitivas e adaptadores homologados.
+Para carregar `.env.poc`, o wrapper do Next exige uma única declaração `ADMIN_ENV=dev` no arquivo, mesmo quando a variável ainda estiver ausente no processo. Em HML e PRD, o wrapper usa as variáveis do processo e ignora `.env.poc`. O wrapper descarta URLs das ferramentas de migração, fixtures e destinos de recuperação antes de iniciar o Next. Ao iniciar o standalone diretamente, injete apenas as credenciais do runtime. O wrapper recusa arquivos que o Next carregaria e poderia copiar ao standalone, como `.env` e `.env.production`. Mantenha banco, chaves e credenciais em configuração privada. A superfície pública usa somente o contrato de publicação e seus campos permitidos. Atualização automática de esquema e emuladores permanecem bloqueados fora dos ensaios autorizados. A fundação atual ainda depende de migrações definitivas e adaptadores homologados.
+
+## Migrações e privilégios
+
+A migração inicial, gerada pelo Payload, registra o esquema das coleções e o snapshot do Drizzle. A segunda instala tabelas de auditoria, intenções, efeitos, quarentena, índice parcial e triggers. A terceira aplica ACLs, instala `pgcrypto` e cria as funções de escrita protegida. Registre futuras migrações na ordem do manifesto e mantenha os snapshots gerados. Execute `db:migrate` em conexão direta, com a aplicação parada durante mudanças de esquema. A conexão única mantém o lock até encerrar. O Payload registra cada versão na mesma transação da migração. Se uma versão falhar, as concluídas permanecem registradas. Corrija a causa e reexecute. A chave é provisionada após as migrações. O runtime só fica pronto quando tabela, triggers, papéis, quarentena e chave forem validados.
+
+| Identidade | Permissões efetivas |
+| --- | --- |
+| Proprietário de migração | DDL e manutenção na sua base. Instala `pgcrypto`, concede direitos definidos nas migrações e provisiona a chave fora do histórico de migrações. Provisionamento dos papéis pertence ao administrador SQL. |
+| Runtime | CRUD necessário às coleções e relações, com remoção vetada para registros de autoridade. Auditoria com leitura e acréscimo. Histórico de migrações, guarda de quarentena, intenções e efeitos em leitura. Sem criação de tabelas, TEMP, administração de papéis ou escrita direta nas estruturas de coordenação. |
+| Coordenador no processo de aplicação | Emite provas HMAC para registro, observação, efeito vinculado à transação e conclusão. Funções SQL de escopo fixo verificam a assinatura; o trigger continua exigindo UUID, entidade, linha e transação. O SQL valida a autoria e a integridade da prova. O coordenador continua responsável por verificar o manifesto e o recibo no armazenamento. |
+| Recuperação | Proprietário apenas do destino isolado. Restaura o dump sem ACLs da origem e mantém a guarda de quarentena. Não possui acesso privilegiado à origem. |
+
+O backup usa uma função que obtém apenas as travas `SHARE` já usadas pelo protocolo. O dump exclui sessões, o valor da guarda e o schema privado da chave. A restauração mantém fila e conteúdo em quarentena. A promoção de uma cópia, incluindo aplicação das ACLs, chave nova e homologação das evidências de revogação, exige procedimento separado. Preserve o dump anterior a cada implantação. Uma reversão de esquema ou dados exige validação em restauração isolada e decisão explícita.
+
+A base previamente preparada pela PoC permanece preservada. O comando recusa objetos de aplicação sem histórico e qualquer histórico fora da sequência conhecida, inclusive o registro automático legado. Para adotar dados experimentais, mantenha a origem intacta, migre uma base vazia à parte e prepare uma transferência verificável de dados e relações. Esta etapa não registra baseline de bancos antigos. Importação do acervo, equivalência de esquemas e promoção de backups históricos seguem pendentes.
+
+A chave de coordenação protege contra o uso isolado das credenciais SQL de runtime. A confiança no processo coordenador, no proprietário do banco e nas evidências de armazenamento permanece. Homologue no Neon a extensão, a separação dos papéis, o acesso direto, IAM e políticas de log que protejam credenciais e provas. O comando atual aplica migrações somente em DEV descartável.
 
 ## Comandos e testes
 
 | Comando `npm run` | Finalidade |
 | --- | --- |
 | `dev`, `build` | Servidor administrativo local e build standalone. |
-| `db:prepare`, `media:prepare`, `publication:prepare` | Preparar banco marcado e conta fictícia, mídia local e manifesto de publicação do namespace de teste. |
+| `db:migrate`, `db:bootstrap`, `db:prepare` | Migrar um banco marcado, criar a primeira conta fictícia e executar as duas etapas em sequência, respectivamente. |
+| `media:prepare`, `publication:prepare` | Preparar mídia local e manifesto do namespace de teste. |
 | `media:worker`, `publication:worker`, `publication:demo` | Processamento local de mídia, publicação e consumidor experimental. `media:worker -- --loop` inicia o consumidor de mídia contínuo para o ensaio. |
 | `security:reconcile -- <uuid>` | Inspecionar e reconciliar uma mutação de segurança pendente no ensaio. |
 | `recovery -- backup`, `recovery -- restore <id> <namespace> <rotulo>` | Backup cifrado e restauração experimental em quarentena. Consultar o relatório antes de operar. |
 | `typecheck`, `lint`, `test:config` | Tipagem, lint e validações específicas de configuração e bloqueio dos caminhos experimentais. |
+| `test:database` | Testes do migrador e dos privilégios. Use as bases marcadas e vazias `ospapas_poc_database`, `ospapas_poc_failure` e `ospapas_poc_legacy` com os mesmos papéis. Configure URLs para a primeira base. |
 | `test:integration`, `test:media`, `test:publication`, `test:security`, `test:consistency` | Regressão de acesso, mídia, publicação, segurança e consistência. Execute após `build`, com bases descartáveis, prefixos novos e destinos de recuperação preparados conforme cada suíte. |
 
-A suíte de acesso alterna temporariamente a marca do banco descartável para verificar a recusa do runtime sobre um esquema preenchido. Use o papel proprietário da base de teste.
+A suíte de acesso alterna temporariamente a marca do banco descartável para verificar a recusa do runtime sobre um esquema preenchido. Informe a URL do proprietário em `DATABASE_MIGRATION_URL` apenas ao executor de testes.
 
-A suíte de mídia simula estados legados e escritas concorrentes com um papel de fixture. Somente no cluster descartável do ensaio, esse papel precisa de permissão de `SET` sobre `session_replication_role`. Use papéis separados para o runtime hospedado e a recuperação.
+As suítes de mídia e publicação injetam escritas legadas por `POC_FIXTURE_DATABASE_URL`, com login distinto no mesmo banco descartável. Somente no cluster descartável, o administrador concede a esse papel de teste os direitos do grupo de runtime e `SET` sobre `session_replication_role`. O papel da aplicação não recebe essa permissão. Os testes de desconexão usam o direito do papel normal de encerrar suas próprias sessões.
 
 Para iniciar o standalone, disponibilize `.next/static` em `.next/standalone/.next/static` e execute `node .next/standalone/server.js`, passando a configuração DEV pelo processo. Antes de distribuir um artefato, verifique a ausência de arquivos `.env*` e dos valores de configuração privada nele. O build local pode usar uma URL DEV válida sem banco disponível. `/healthz` indica que o processo responde, inclusive quando a conexão é recusada. Valide também a rota administrativa com o banco marcado. [Empacotamento e ensaios](../ADMIN_POC_REPORT.md)
 

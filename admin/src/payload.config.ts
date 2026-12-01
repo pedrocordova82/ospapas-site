@@ -1,17 +1,20 @@
 import { postgresAdapter } from '@payloadcms/db-postgres'
 import { APIError, buildConfig } from 'payload'
 import { adminConfig } from './config.ts'
-import { assertDisposableDatabase, assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from './experimental.ts'
+import { assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from './experimental.ts'
 import { collections } from './access/collections.ts'
 
 import { publicacoes } from './publication/queue.ts'
 import { midias } from './media/collection.ts'
 import { mediaPool } from './media/model.ts'
 import { auditDenial, databaseConflict, protectCollection, readAudit } from './security/controls.ts'
-import { assertOperational, prepareSecurity } from './security/database.ts'
+import { assertDatabaseReady } from './database-readiness.ts'
 import { bindSecurityTransactions } from './security/coordination.ts'
 
-function createConfig({ database, environment, secret }: ReturnType<typeof adminConfig>, prepareSchema: boolean) {
+export function createConfig(
+  { database, environment, secret }: ReturnType<typeof adminConfig>,
+  migrationLock?: () => void,
+) {
   return buildConfig({
     admin: { user: 'users' },
     collections: [...collections, midias, publicacoes].map(protectCollection),
@@ -27,23 +30,27 @@ function createConfig({ database, environment, secret }: ReturnType<typeof admin
       }],
     },
     onInit: async payload => {
-      if (prepareSchema) await prepareSecurity(payload)
-      await assertOperational(mediaPool(payload))
+      await assertDatabaseReady(mediaPool(payload))
       bindSecurityTransactions(payload)
     },
     db: postgresAdapter({
       pool: {
         connectionString: database.href,
-        max: 3,
+        max: migrationLock ? 1 : 3,
+        idleTimeoutMillis: migrationLock ? 0 : undefined,
         connectionTimeoutMillis: 5_000,
         // O pool verifica cada conexão DEV antes de entregá-la ao adaptador.
         onConnect: environment === 'dev' ? async client => {
           const { rows: [row] } = await client.query<{ identity: string }>(disposableDatabaseIdentityQuery)
           assertDisposableDatabaseIdentity(database, row?.identity)
+          if (migrationLock) {
+            migrationLock()
+            await client.query('SELECT pg_advisory_lock(40402, 61042)')
+          }
         } : undefined,
       },
       transactionOptions: { isolationLevel: 'serializable' },
-      push: prepareSchema,
+      push: false,
       disableCreateDatabase: true,
     }),
     graphQL: { disable: true },
@@ -52,10 +59,4 @@ function createConfig({ database, environment, secret }: ReturnType<typeof admin
   })
 }
 
-export async function experimentalSchemaConfig() {
-  const config = adminConfig()
-  const database = await assertDisposableDatabase(config.database.href)
-  return createConfig({ ...config, database }, true)
-}
-
-export default createConfig(adminConfig(), false)
+export default createConfig(adminConfig())

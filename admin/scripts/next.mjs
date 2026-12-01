@@ -10,6 +10,10 @@ if (nextEnvFiles.some(file => existsSync(new URL(file, root)))) {
   throw new Error('Remova os arquivos .env carregados pelo Next.js. Use .env.poc em DEV ou variáveis do processo.')
 }
 
+const databaseToolCredentials = ['DATABASE_MIGRATION_URL', 'POC_FIXTURE_DATABASE_URL', 'POC_RECOVERY_DATABASE_URL',
+  'POC_RECOVERY_INVALID_TEST_URL', 'POC_RECOVERY_JOURNAL_TEST_URL']
+for (const name of databaseToolCredentials) delete process.env[name]
+
 const localEnv = new URL('.env.poc', root)
 if ((process.env.ADMIN_ENV === undefined || process.env.ADMIN_ENV === 'dev') && existsSync(localEnv)) {
   const source = readFileSync(localEnv, 'utf8')
@@ -19,7 +23,7 @@ if ((process.env.ADMIN_ENV === undefined || process.env.ADMIN_ENV === 'dev') && 
     throw new Error('.env.poc deve declarar ADMIN_ENV=dev uma única vez.')
   }
   for (const [key, value] of Object.entries(local)) {
-    process.env[key] ??= value
+    if (!databaseToolCredentials.includes(key)) process.env[key] ??= value
   }
 }
 

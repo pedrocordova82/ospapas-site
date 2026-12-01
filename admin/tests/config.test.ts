@@ -92,6 +92,7 @@ test('HML e PRD aceitam o nome do banco definitivo e recusam flags experimentais
   for (const ADMIN_ENV of ['hml', 'prd']) {
     assert.equal(adminConfig({ ...env, ADMIN_ENV, DATABASE_URL }).database.pathname, '/administrativo')
     assert.throws(() => adminConfig({ ...env, ADMIN_ENV, DATABASE_URL, POC_PREPARE_SCHEMA: '1' }), /db:prepare/)
+    assert.throws(() => adminConfig({ ...env, ADMIN_ENV, DATABASE_URL, PAYLOAD_DROP_DATABASE: 'true' }), /desativada/)
   }
 })
 
@@ -104,7 +105,7 @@ test('o wrapper carrega .env.poc somente com uma declaração explícita de DEV'
     cpSync(new URL('scripts/next.mjs', root), join(dir, 'scripts/next.mjs'))
     cpSync(new URL('src/config.ts', root), join(dir, 'src/config.ts'))
     writeFileSync(join(dir, 'node_modules/next/dist/bin/next'),
-      'console.log(JSON.stringify([process.env.ADMIN_ENV, process.env.FIXTURE_MARKER ?? null]))')
+      'console.log(JSON.stringify([process.env.ADMIN_ENV, process.env.FIXTURE_MARKER ?? null, process.env.DATABASE_MIGRATION_URL ?? null]))')
 
     const run = (file: string, ADMIN_ENV?: string) => {
       writeFileSync(join(dir, '.env.poc'), file)
@@ -113,9 +114,9 @@ test('o wrapper carrega .env.poc somente com uma declaração explícita de DEV'
       })
     }
 
-    const local = run('ADMIN_ENV=dev\nFIXTURE_MARKER=carregado\n')
+    const local = run('ADMIN_ENV=dev\nFIXTURE_MARKER=carregado\nDATABASE_MIGRATION_URL=valor-ficticio\n')
     assert.equal(local.status, 0, local.stderr)
-    assert.deepEqual(JSON.parse(local.stdout), ['dev', 'carregado'])
+    assert.deepEqual(JSON.parse(local.stdout), ['dev', 'carregado', null])
     for (const value of ['hml', 'prd']) {
       const file = `ADMIN_ENV=${value}\nFIXTURE_MARKER=carregado\n`
       for (const inherited of [undefined, 'dev']) {
@@ -126,7 +127,7 @@ test('o wrapper carrega .env.poc somente com uma declaração explícita de DEV'
       }
       const protectedRuntime = run('ADMIN_ENV=dev\nFIXTURE_MARKER=carregado\n', value)
       assert.equal(protectedRuntime.status, 0, protectedRuntime.stderr)
-      assert.deepEqual(JSON.parse(protectedRuntime.stdout), [value, null])
+      assert.deepEqual(JSON.parse(protectedRuntime.stdout), [value, null, null])
     }
     for (const file of ['FIXTURE_MARKER=carregado\n', 'ADMIN_ENV=prd\nexport ADMIN_ENV=dev\n']) {
       const ambiguous = run(file)
