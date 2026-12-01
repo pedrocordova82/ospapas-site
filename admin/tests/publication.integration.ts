@@ -136,7 +136,7 @@ async function signIn(email: string, pass: string, target = admin) {
 async function operator(regional?: Doc) {
   const email = `pub-operador-${randomBytes(8).toString('hex')}@example.invalid`
   const { id } = await write('users', geral, {
-    email, password, perfil: regional ? 'regional' : 'geral', regional: regional?.id,
+    nome: 'Operador fictício', email, password, perfil: regional ? 'regional' : 'geral', regional: regional?.id,
   })
   return { id, session: await signIn(email, password), signIn: () => signIn(email, password) }
 }
@@ -201,7 +201,7 @@ before(async () => {
   })
   const createUser = async (name: string, unit: Doc) => {
     const email = `pub-${name}-${suffix}@example.invalid`
-    await write('users', geral, { email, password, perfil: 'regional', regional: unit.id })
+    await write('users', geral, { nome: 'Operador fictício', email, password, perfil: 'regional', regional: unit.id })
     return signIn(email, password)
   }
   df = await createUser('brasilia', dfUnit)
@@ -217,6 +217,14 @@ before(async () => {
   const pixels = (background: string) => sharp({ create: { width: 120, height: 80, channels: 3, background } }).png().toBuffer()
   cover = await asset(df, 'imagem', await pixels('purple'))
   await expect(await api(`midias/${cover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo roxo fictício' }), 200)
+  const dfCover = await asset(df, 'imagem', await pixels('red'))
+  await expect(await api(`midias/${dfCover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo vermelho fictício' }), 200)
+  const rjCover = await asset(rj, 'imagem', await pixels('blue'))
+  await expect(await api(`midias/${rjCover.uuid}/publicar`, rj, 'POST', { alt: 'Retângulo azul fictício' }), 200)
+  await write(`regionais/${dfUnit.id}`, df, {
+    sobre: 'Sede fictícia em Brasília', capaMidia: dfCover.id, altNoUso: 'Capa contextual da unidade de Brasília',
+  }, true)
+  await write(`regionais/${rjUnit.id}`, rj, { sobre: 'Sede fictícia no Rio', capaMidia: rjCover.id }, true)
   const privateAsset = await asset(df, 'imagem', await pixels('orange'))
   privateEvent = await write('eventos', df, { titulo: 'Evento com capa privada', capaMidia: privateAsset.id })
   const footage = join(dir, 'fixture.mp4')
@@ -266,6 +274,7 @@ test('Seleção regional autorizada gera JSON tipado e mídia aprovada, sem outr
   const { snapshot, release } = await load()
   assert.equal(release, firstRegion.release)
   assert.deepEqual(snapshot.sedes.map(unit => unit.ordem), [1, 2])
+  assert.equal(snapshot.sedes[1].capa?.alt, 'Capa contextual da unidade de Brasília')
   assert.deepEqual(snapshot.membros.map(row => row.nome), ['Integrante Rio original', 'Integrante fictício'])
   assert.equal(snapshot.agenda[0].titulo, 'Agenda aprovada Brasília')
   assert.deepEqual(Object.keys(snapshot.diretoria[0]).sort(), ['id', 'nome', 'regional'])
@@ -623,6 +632,27 @@ test('HML e PRD usam destinos separados e não aceitam o ambiente de outro perfi
   assert.equal(await prdStore.pointer(), null)
   assert.deepEqual(await metadata(), dev)
   await stop(hml.processHandle)
+})
+
+test('publicação valida rascunhos e bloqueia projeção v1 sem página própria', async () => {
+  const unit = await write('regionais', geral, { nome: 'Rascunho de sede', tipo: 'regional', slug: 'pub-rascunho' })
+  await expect(await request(publication(selected('sedes', unit)), geral), 409)
+  const representative = await write('regionais', geral, {
+    nome: 'Representação', slug: 'pub-representacao', tipo: 'subsede_representativa',
+  })
+  await expect(await request(publication(selected('sedes', representative)), geral), 409)
+  await write(`regionais/${representative.id}`, geral, {
+    cidade: 'Cidade fictícia', estado: 'DF', representantes: [{ referenciaHistorica: 'Referência fictícia' }],
+  }, true)
+  await expect(await request(publication(selected('sedes', representative)), geral), 409)
+
+  const previous = await metadata()
+  const job = await enqueue(publication(selected('sedes', rjUnit)))
+  await write(`regionais/${rjUnit.id}`, geral, { paginaPropria: false }, true)
+  await run('falhou')
+  assert.equal((await storedJob(job)).erro, 'unidade_invalida')
+  assert.deepEqual(await metadata(), previous)
+  await write(`regionais/${rjUnit.id}`, geral, { paginaPropria: true }, true)
 })
 
 test('Consumidor independente mantém leitura durante queda administrativa e rejeita manifestos inválidos', async () => {

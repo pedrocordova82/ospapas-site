@@ -1,4 +1,4 @@
-import { requireDirectConnection } from '../security/database.ts'
+import { assertOperational, requireDirectConnection } from '../security/database.ts'
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
 import { performance } from 'node:perf_hooks'
@@ -89,6 +89,7 @@ export async function workOnce(payload: Payload) {
     const { rows: [lock] } = await client.query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(502012) AS acquired')
     locked = lock.acquired
     if (!locked) return
+    await assertOperational(client)
     sharp.concurrency(1)
     sharp.cache({ memory: 32, files: 0, items: 10 })
     const root = temporaryRoot('worker')
@@ -124,6 +125,9 @@ export async function workOnce(payload: Payload) {
         SELECT id, fase AS anterior FROM midias
         WHERE (fase = 'pendente' OR (fase = 'processando' AND expira <= now()))
           AND digest IS NOT NULL AND tentativa < $1
+          AND (regional_id IS NULL OR EXISTS (
+            SELECT FROM regionais WHERE id = midias.regional_id AND ativo AND elegivel
+          ))
         ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
       UPDATE midias SET fase = 'processando', tentativa = tentativa + 1, expira = now() + interval '4 minutes'
@@ -149,6 +153,9 @@ export async function workOnce(payload: Payload) {
       UPDATE midias SET fase = 'pronta', erro = null, expira = null, otimizado = $3, miniatura = $4, poster = $5,
         largura = $6, altura = $7, duracao = $8, updated_at = now()
       WHERE id = $1 AND fase = 'processando' AND tentativa = $2
+        AND (regional_id IS NULL OR EXISTS (
+          SELECT FROM regionais WHERE id = midias.regional_id AND ativo AND elegivel FOR SHARE
+        ))
     `, [row.id, row.tentativa, result.optimized, result.thumbnail, result.poster, result.width, result.height, result.duration])
     if (!finished.rowCount) {
       await removeUncommitted(row)

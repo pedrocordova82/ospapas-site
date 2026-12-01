@@ -12,10 +12,12 @@ import { setTimeout as delay } from 'node:timers/promises'
 import {
   CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, ListObjectsV2Command, type PutObjectCommandInput,
 } from '@aws-sdk/client-s3'
+import sharp from 'sharp'
+import { workOnce } from '../src/media/worker.ts'
 import { getPayload, type Payload } from 'payload'
 import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
-import { closeStorage, storage } from '../src/media/storage.ts'
+import { closeStorage, prepareStorage, storage } from '../src/media/storage.ts'
 import { publicObject } from '../src/publication/consumer.ts'
 import { readRevocations, recoveryRevocations } from '../src/publication/journal.ts'
 import { assertLatestEvidence } from '../src/publication/evidence.ts'
@@ -97,6 +99,7 @@ before(async () => {
   await assertDisposableDatabase(target.href)
   payload = await getPayload({ config })
   assert.equal((await payload.count({ collection: 'publicacoes', overrideAccess: true })).totalDocs, 0)
+  await prepareStorage()
   for (const Bucket of Object.values(store.buckets)) await storage().client.send(new CreateBucketCommand({ Bucket }))
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
@@ -119,8 +122,19 @@ before(async () => {
     nome: 'Unidade de consistência fictícia', slug: 'consistencia-ficticia', tipo: 'regional',
   })).doc
   const email = 'consistencia-regional@example.invalid'
-  author = (await request<{ doc: Doc }>('users', 201, general, { email, password, perfil: 'regional', regional: sede.id })).doc
+  author = (await request<{ doc: Doc }>('users', 201, general, { nome: 'Operador fictício', email, password, perfil: 'regional', regional: sede.id })).doc
   regional = (await request<{ token: string }>('users/login', 200, undefined, { email, password })).token
+  const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: 'purple' } }).png().toBuffer()
+  const cover = await request<{ id: number; uuid: string }>('midias/reserva', 201, regional, {
+    arquivo: 'capa.png', tipo: 'imagem', tamanho: png.length,
+  })
+  const upload = await fetch(base + `/api/midias/${cover.uuid}/envio`, {
+    method: 'PUT', headers: { Authorization: 'JWT ' + regional }, body: Uint8Array.from(png),
+  })
+  assert.equal(upload.status, 202, await upload.text())
+  await workOnce(payload)
+  await request(`midias/${cover.uuid}/publicar`, 200, regional, { alt: 'Quadrado roxo fictício' })
+  await request(`regionais/${sede.id}`, 200, regional, { sobre: 'Unidade de teste', capaMidia: cover.id }, 'PATCH')
   member = (await request<{ doc: Doc }>('membros', 201, regional, { titulo: 'Membro fictício de consistência' })).doc
   records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'membros', id: member.id }]
 })

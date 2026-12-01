@@ -92,6 +92,18 @@ A auditoria impede alterações, exclusões e `TRUNCATE` pelo runtime, com ACLs 
 
 Homologue no Neon a extensão, a separação dos papéis, o acesso direto, IAM e políticas de log que protejam credenciais e provas. O comando atual aplica migrações somente em DEV descartável.
 
+## Identidade e organização na Etapa 04C.02
+
+`users` mantém autenticação e sessões existentes, com nome de exibição editável pelo titular. O servidor grava `criadoPor` e `ultimoAcessoEm`. Contas anteriores e o bootstrap DEV podem ter metadados desconhecidos. O bootstrap fictício permanece restrito a DEV. Convite, recuperação por e-mail e MFA seguem na Etapa 05.
+
+`regionais` passa a ter quatro classificações, página própria independente, referência histórica, representantes textuais ordenados, par de coordenadas e alt contextual da capa. O link do WhatsApp é derivado em leitura. O slug existente permanece estável. Somente o Geral modifica classificação e página própria. O vínculo persistido de representante com membro fica para 04C.03, junto com as validações de titularidade nos dois sentidos.
+
+As migrações `20261201_130211_tipos_unidade` e `20261201_130212_organizacao` acrescentam os tipos e depois os campos, o índice único parcial da Sede Nacional e a chave estrangeira de elegibilidade. Preservam IDs e atribuições compatíveis e mantêm página própria nos tipos existentes. Dados organizacionais incompatíveis devem ser tratados explicitamente antes da migração. Novas colunas seguem os privilégios das tabelas existentes. A prontidão exige as novas estruturas e a auditoria registra identidade, classificação, página própria, representações e atribuições por meio da lista de campos permitidos. A autenticidade de novos registros inseridos pelo runtime continua sujeita às ressalvas acima. Para voltar à 04B, restaure o backup anterior em ambiente isolado, confira os dados e siga o procedimento de recuperação com revisão humana.
+
+A fila e o worker validam as exigências de página própria. O alt contextual integra a seleção da publicação e substitui na projeção o alt padrão de uma capa já aprovada. O processamento de mídia regional verifica o estado e a elegibilidade da unidade ao assumir o trabalho e antes de confirmar o derivado. A fila pode retomar o processamento privado quando a unidade voltar a atender às condições. Unidades sem página própria podem ser editadas, mas a nova projeção é recusada até evolução coordenada do contrato v1 e do consumidor. Artefatos existentes permanecem disponíveis. A configuração de página própria não altera rotas do site.
+
+Na validação local de 04C.02, passaram os 93 testes das suítes de configuração (8), acesso (19), banco (12), mídia (15), publicação (18), segurança (12) e consistência (9), sem testes reprovados ou não executados. Inclui migração em banco vazio e em base 04B com dados, corrida entre atribuição e reclassificação, perda e retomada de acesso, preservação da release e restauração em quarentena. Passaram também tipagem, lint, build sem banco operacional e `git diff --check`. Custo incremental de infraestrutura de R$ 0,00.
+
 ## Comandos e testes
 
 | Comando `npm run` | Finalidade |
@@ -103,7 +115,7 @@ Homologue no Neon a extensão, a separação dos papéis, o acesso direto, IAM e
 | `security:reconcile -- <uuid>` | Inspecionar e reconciliar uma mutação de segurança pendente no ensaio. |
 | `recovery -- backup`, `recovery -- restore <id> <namespace> <rotulo>` | Backup cifrado e restauração experimental em quarentena. Consultar o relatório antes de operar. |
 | `typecheck`, `lint`, `test:config` | Tipagem, lint e validações específicas de configuração e bloqueio dos caminhos experimentais. |
-| `test:database` | Testes do migrador e dos privilégios. Use as bases marcadas e vazias `ospapas_poc_database`, `ospapas_poc_failure` e `ospapas_poc_legacy` com os mesmos papéis. Configure URLs para a primeira base e informe `POC_DATABASE_ADMIN_URL` somente ao teste de papéis, com uma identidade administrativa do cluster descartável capaz de montar e remover concessões de teste. |
+| `test:database` | Testes do migrador e dos privilégios. Use as bases marcadas e vazias `ospapas_poc_database`, `ospapas_poc_failure`, `ospapas_poc_legacy` e `ospapas_poc_upgrade` com os mesmos papéis. Configure URLs para a primeira base e informe `POC_DATABASE_ADMIN_URL` somente ao teste de papéis, com uma identidade administrativa do cluster descartável capaz de montar e remover concessões de teste. |
 | `test:integration`, `test:media`, `test:publication`, `test:security`, `test:consistency` | Regressão de acesso, mídia, publicação, segurança e consistência. Execute após `build`, com bases descartáveis, prefixos novos e destinos de recuperação preparados conforme cada suíte. |
 
 A suíte de acesso alterna temporariamente a marca do banco descartável para verificar a recusa do runtime sobre um esquema preenchido. Informe a URL do proprietário em `DATABASE_MIGRATION_URL` apenas ao executor de testes.

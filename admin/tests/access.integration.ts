@@ -136,7 +136,7 @@ before(async () => {
   df = await write('regionais', geral, { nome: 'Brasília fictícia', tipo: 'regional', slug: 'brasilia-experimento' }, true)
   rj = await write('regionais', geral, { nome: 'Rio de Janeiro fictício', tipo: 'regional', slug: 'rio-experimento' }, true)
   for (const [nome, regional] of [['brasilia-1', df.id], ['brasilia-2', df.id], ['rio', rj.id]] as const) {
-    await write('users', geral, { email: regionEmail(nome), password, perfil: 'regional', regional }, true)
+    await write('users', geral, { nome: 'Operador fictício', email: regionEmail(nome), password, perfil: 'regional', regional }, true)
   }
   brasilia = await login(regionEmail('brasilia-1'))
   brasilia2 = await login(regionEmail('brasilia-2'))
@@ -355,7 +355,7 @@ test('A última conta Geral fica protegida em alterações sequenciais e concorr
   await denied(await api(`users/${geral.user.id}`, geral, 'PATCH', { ativo: false }), [409])
   await denied(await api(`users/${geral.user.id}`, geral, 'PATCH', { perfil: 'regional', regional: df.id }), [409])
   const email = regionEmail('segundo-geral')
-  const second = await write('users', geral, { email, password, perfil: 'geral' }, true)
+  const second = await write('users', geral, { nome: 'Operador fictício', email, password, perfil: 'geral' }, true)
   const secondSession = await login(email)
   const requests = await Promise.all([local(geral), local(secondSession)])
   const outcomes = await Promise.allSettled([geral.user.id, second.id].map((id, index) =>
@@ -385,6 +385,63 @@ test('Reinício do standalone preserva dados e autorização; pool local permane
   assert.ok(pool.totalCount <= 3)
 })
 
+
+test('tipos, página própria, representantes e elegibilidade preservam o escopo da unidade', async () => {
+  const national = await write('regionais', geral, {
+    nome: 'Sede Nacional fictícia', slug: 'nacional-ficticia', tipo: 'sede',
+    latitude: -15.8, longitude: -47.9, whatsapp: '+5561000000000',
+  }, true)
+  assert.equal(national.paginaPropria, true)
+  const subsede = await write('regionais', geral, {
+    nome: 'Subsede fictícia', slug: 'subsede-ficticia', tipo: 'subsede',
+  }, true)
+  assert.equal(subsede.paginaPropria, true)
+  const rep = await write('regionais', geral, {
+    nome: 'Representação fictícia', slug: 'representacao-ficticia', tipo: 'subsede_representativa',
+    representantes: [{ referenciaHistorica: 'Representante histórico fictício' }],
+  }, true)
+  assert.equal(rep.paginaPropria, false)
+  assert.equal((await write(`regionais/${rep.id}`, geral, { paginaPropria: true })).paginaPropria, true)
+  await denied(await api('regionais', geral, 'POST', {
+    nome: 'Outra Nacional', slug: 'outra-nacional', tipo: 'sede', ativo: false,
+  }), [400, 409])
+  const profile = { nome: 'Operador organizacional fictício', password, perfil: 'regional' }
+  await denied(await api('users', geral, 'POST', {
+    ...profile, email: regionEmail('representacao'), regional: rep.id,
+  }), [400, 409])
+  await denied(await api('users', geral, 'POST', {
+    ...profile, perfil: 'geral', email: regionEmail('nacional-incompativel'), regional: national.id,
+  }), [400])
+  for (const [region, label] of [[national, 'nacional-ficticia'], [subsede, 'subsede-ficticia']] as const) {
+    const email = regionEmail(label)
+    const me = await write('users', geral, {
+      ...profile, email, regional: region.id, criadoPor: rio.user.id, ultimoAcessoEm: '2000-01-01',
+    }, true)
+    const before = await persisted('users', me.id)
+    assert.equal(before.criadoPor, geral.user.id)
+    assert.equal(before.ultimoAcessoEm, null)
+    const session = await login(email, password)
+    assert.ok(Date.parse(String((await persisted('users', me.id)).ultimoAcessoEm)) > Date.UTC(2020, 0))
+    await write(`users/${me.id}`, session, { nome: 'Nome próprio atualizado' })
+    await denied(await api(`regionais/${rj.id}`, session))
+    await denied(await api(`regionais/${region.id}`, session, 'PATCH', { paginaPropria: false }), [403])
+    await denied(await api(`regionais/${region.id}`, geral, 'PATCH', { tipo: 'subsede_representativa' }), [400, 409])
+    assert.equal((await persisted('regionais', region.id)).tipo, region.tipo)
+  }
+  assert.equal((await write(`regionais/${rep.id}`, geral, { tipo: 'subsede' })).id, rep.id)
+  assert.equal((await persisted('regionais', rep.id)).slug, 'representacao-ficticia')
+})
+
+test('dados de unidade aceitam rascunho incompleto e recusam formatos e vínculos inválidos', async () => {
+  const unit = await write('regionais', geral, { nome: 'Rascunho', slug: 'rascunho-organizacao', tipo: 'regional' }, true)
+  for (const change of [
+    { whatsapp: '123' }, { localizacao: 'javascript:alert(1)' }, { instagram: 'https://example.invalid/perfil' },
+    { latitude: 90 }, { latitude: -91, longitude: 10 }, { ordem: 1.5 },
+    { representantes: [{ membro: membroDF.id }] }, { slug: 'novo-slug' },
+  ]) await denied(await api(`regionais/${unit.id}`, geral, 'PATCH', change), [400])
+  const result = await write(`regionais/${unit.id}`, geral, { whatsapp: '+55 (61) 90000-0000', instagram: '@unidade' })
+  assert.equal(result.linkWhatsApp, 'https://wa.me/5561900000000')
+})
 
 test('Standalone DEV recusa banco com esquema compatível sem a marca e preserva o health check', async () => {
   await stop()

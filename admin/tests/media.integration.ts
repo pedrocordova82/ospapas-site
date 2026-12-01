@@ -155,7 +155,7 @@ before(async () => {
   dfUnit = await write('regionais', geral, { nome: 'Brasília mídias fictícias', tipo: 'regional', slug: `df-midia-${suffix}` })
   rjUnit = await write('regionais', geral, { nome: 'Rio mídias fictícias', tipo: 'regional', slug: `rj-midia-${suffix}` })
   for (const [name, regional] of [['df', dfUnit.id], ['df2', dfUnit.id], ['rj', rjUnit.id]] as const) {
-    await write('users', geral, { email: `${name}-m-${suffix}@example.invalid`, password, perfil: 'regional', regional })
+    await write('users', geral, { nome: 'Operador fictício', email: `${name}-m-${suffix}@example.invalid`, password, perfil: 'regional', regional })
   }
   df = await login(`df-m-${suffix}@example.invalid`)
   df2 = await login(`df2-m-${suffix}@example.invalid`)

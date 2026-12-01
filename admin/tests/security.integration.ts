@@ -54,13 +54,13 @@ let agenda: Doc
 let recovery: Awaited<ReturnType<typeof backup>>
 let archivedRelease: string
 
-async function readyAsset(tipo: 'imagem' | 'video', bytes: Buffer) {
-  const asset = await json<{ id: number; uuid: string }>(api('midias/reserva', regional, 'POST', {
+async function readyAsset(tipo: 'imagem' | 'video', bytes: Buffer, operator = regional) {
+  const asset = await json<{ id: number; uuid: string }>(api('midias/reserva', operator, 'POST', {
     arquivo: tipo === 'imagem' ? 'fixture.png' : 'fixture.mp4', tipo, tamanho: bytes.length,
   }), 201)
-  await expect(await api(`midias/${asset.uuid}/envio`, regional, 'PUT', bytes), 202)
+  await expect(await api(`midias/${asset.uuid}/envio`, operator, 'PUT', bytes), 202)
   await workOnce(payload)
-  await expect(await api(`midias/${asset.uuid}/publicar`, regional, 'POST',
+  await expect(await api(`midias/${asset.uuid}/publicar`, operator, 'POST',
     tipo === 'imagem' ? { alt: 'Imagem azul fictícia' } : {}), 200)
   return asset
 }
@@ -172,8 +172,8 @@ before(async () => {
   general = await login(process.env.POC_ADMIN_EMAIL!, process.env.POC_ADMIN_PASSWORD!)
   unit = await write('regionais', general, { nome: 'Sede fictícia Gama', slug: 'gama-ficticia', tipo: 'regional' })
   otherUnit = await write('regionais', general, { nome: 'Sede fictícia Beta', slug: 'beta-ficticia', tipo: 'regional' })
-  author = await write('users', general, { email: 'regional-gama@example.invalid', perfil: 'regional', regional: unit.id, password })
-  await write('users', general, { email: 'regional-beta@example.invalid', perfil: 'regional', regional: otherUnit.id, password })
+  author = await write('users', general, { nome: 'Operador fictício', email: 'regional-gama@example.invalid', perfil: 'regional', regional: unit.id, password })
+  await write('users', general, { nome: 'Operador fictício', email: 'regional-beta@example.invalid', perfil: 'regional', regional: otherUnit.id, password })
   regional = await login(String(author.email))
   other = await login('regional-beta@example.invalid')
   member = await write('membros', regional, { titulo: 'Nome pessoal fictício da auditoria' })
@@ -193,6 +193,11 @@ before(async () => {
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+  const otherCover = await readyAsset('imagem', await sharp({
+    create: { width: 40, height: 60, channels: 3, background: 'green' },
+  }).png().toBuffer(), other)
+  await write(`regionais/${unit.id}`, regional, { sobre: 'Descrição fictícia de Gama', capaMidia: cover.id }, 'PATCH')
+  await write(`regionais/${otherUnit.id}`, other, { sobre: 'Descrição fictícia de Beta', capaMidia: otherCover.id }, 'PATCH')
   await submit(general, 'publicar', { registros: [selection('sedes', unit), selection('sedes', otherUnit)] })
   await run()
   await submit(regional, 'publicar', { registros: [selection('eventos', event), selection('membros', member), selection('agenda', agenda)] })
@@ -232,7 +237,15 @@ test('Auditoria registra autoria, aprovação e publicação com leitura restrit
 test('Conta Regional de unidade desativada perde login, acesso de conteúdo e publicação pendente', async () => {
   const previous = await store.pointer()
   const pending = await publishMember()
+  const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: 'yellow' } }).png().toBuffer()
+  const reserved = await json<{ id: number; uuid: string }>(api('midias/reserva', regional, 'POST', {
+    arquivo: 'suspenso.png', tipo: 'imagem', tamanho: png.length,
+  }), 201)
+  await expect(await api(`midias/${reserved.uuid}/envio`, regional, 'PUT', png), 202)
+  const phase = async () => (await mediaPool(payload).query('SELECT fase FROM midias WHERE id = $1', [reserved.id])).rows[0]?.fase
   await write(`regionais/${unit.id}`, general, { ativo: false }, 'PATCH')
+  await workOnce(payload)
+  assert.equal(await phase(), 'pendente')
   await expect(await api('users/login', undefined, 'POST', { email: author.email, password }), 403)
   await expect(await api(`membros/${member.id}`, regional), 403)
   await expect(await api('eventos', regional, 'POST', { titulo: 'Alteração vedada' }), 403)
@@ -246,6 +259,8 @@ test('Conta Regional de unidade desativada perde login, acesso de conteúdo e pu
   assert.notEqual(current?.etag, previous?.etag)
   assert.equal((await json<Doc>(api(`membros/${member.id}`, general), 200)).id, member.id)
   await write(`regionais/${unit.id}`, general, { ativo: true }, 'PATCH')
+  await workOnce(payload)
+  assert.equal(await phase(), 'pronta')
 })
 
 test('Mudanças de perfil e lotação invalidam credenciais emitidas anteriormente', async () => {
@@ -511,7 +526,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       'published', (SELECT count(*) FROM publicacoes WHERE estado = 'publicado' AND release = '${archivedRelease}')
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
-      restored.versions >= 1 && restored.media === 2 && restored.audit >= 2 && restored.published === 1)
+      restored.versions >= 1 && restored.media === 4 && restored.audit >= 2 && restored.published === 1)
     assert.equal(restored.locked, true)
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)

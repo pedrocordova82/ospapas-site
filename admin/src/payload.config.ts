@@ -2,6 +2,7 @@ import { postgresAdapter } from '@payloadcms/db-postgres'
 import { APIError, buildConfig } from 'payload'
 import { adminConfig } from './config.ts'
 import { assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from './experimental.ts'
+import { organizationConflict } from './access/organization.ts'
 import { collections } from './access/collections.ts'
 
 import { publicacoes } from './publication/queue.ts'
@@ -21,6 +22,8 @@ export function createConfig(
     endpoints: [readAudit],
     hooks: {
       afterError: [async ({ error, req }) => {
+        const conflict = organizationConflict(error)
+        if (conflict) return { status: 409, response: { errors: [{ message: conflict }] } }
         if (databaseConflict(error)) {
           return { status: 409, response: { errors: [{ message: 'Conflito concorrente. Consulte o estado atual.' }] } }
         }

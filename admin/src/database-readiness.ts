@@ -31,6 +31,12 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         WHERE to_regclass('public.' || name) IS NULL
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
+          ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
+          ('regionais', 'pagina_propria', 'boolean', true), ('regionais', 'elegivel', 'boolean', true),
+          ('regionais', 'referencia_historica', 'character varying', false),
+          ('regionais', 'representantes', 'jsonb', false), ('regionais', 'alt_no_uso', 'character varying', false),
+          ('regionais', 'latitude', 'numeric', false), ('regionais', 'longitude', 'numeric', false),
           ('poc_audit', 'id', 'uuid', true), ('poc_audit', 'instante', 'timestamp with time zone', true),
           ('poc_audit', 'operador', 'integer', false), ('poc_audit', 'processo', 'text', false),
           ('poc_audit', 'ambiente', 'text', true), ('poc_audit', 'regional', 'integer', false),
@@ -63,8 +69,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('regionais', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('membros', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('midias', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
-          ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo'),
-          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id'),
+          ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo,nome,criado_por_id'),
+          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,representantes,referencia_historica'),
           ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id'),
           ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
           ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id'),
@@ -85,6 +91,18 @@ export async function assertDatabaseReady(client: DatabaseClient) {
             ), ''::bytea)
             AND tgqual IS NULL AND tgattr::text = '' AND NOT tgisinternal
         )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES ('users','users_escopo'), ('users','users_unidade_elegivel'),
+          ('regionais','regionais_elegibilidade'), ('regionais','regionais_coordenadas'),
+          ('regionais','regionais_ordem_inteira')) AS expected(table_name, constraint_name)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.' || expected.table_name)
+            AND conname = expected.constraint_name AND convalidated
+        )
+      ) AND EXISTS (
+        SELECT FROM pg_index WHERE indexrelid = to_regclass('public.regionais_sede_nacional')
+          AND indrelid = to_regclass('public.regionais') AND indisunique AND indisvalid
+          AND pg_get_expr(indpred, indrelid) = '(tipo = ''sede''::enum_regionais_tipo)'
       ) AND EXISTS (
         SELECT FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid

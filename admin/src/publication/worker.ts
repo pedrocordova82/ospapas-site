@@ -52,7 +52,10 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
   }
   for (const record of selected) {
     const dependencies: Approved = {}
-    if (record.capa) dependencies.capa = await image(record.capa, record.unidade)
+    if (record.capa) {
+      dependencies.capa = await image(record.capa, record.unidade)
+      if (record.colecao === 'sedes' && record.altCapa) dependencies.capa.alt = record.altCapa
+    }
     if (record.video) {
       const asset = await load(record.video)
       if (!isApprovedVideo(asset, record.unidade)) throw new Refusal('midia_invalida')
