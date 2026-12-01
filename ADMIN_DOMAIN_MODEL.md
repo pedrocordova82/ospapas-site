@@ -1,0 +1,269 @@
+# Modelo de domínio do Portal Administrativo do MC Os Papas
+
+**Etapa 04C.01 — Contrato e inventário.** Este documento relaciona as regras aprovadas ao modelo lógico, aponta lacunas da base integrada na Etapa 04B e delimita decisões para as próximas entregas. A especificação rege o comportamento. A arquitetura rege os limites técnicos e a segurança. O Design System orienta a experiência e identifica propostas pendentes. Código e site são evidências da implementação e do acervo. [Especificação](ADMIN_PROJECT_SPEC.md) · [Arquitetura](ADMIN_ARCHITECTURE.md) · [Design System](ADMIN_DESIGN_SYSTEM.md) · [Instruções](AGENTS.md)
+
+## 1. Inventário na base 8ca9111
+
+| Estrutura | Natureza e estado atual | Evidência e lacuna principal |
+| --- | --- | --- |
+| Usuários administrativos | Entidade de autoridade. **Parcial**. | `users` tem e-mail, perfil, vínculo, ativo e sessão. Nome, autoria explícita da criação, último acesso e fluxos definitivos estão pendentes. [Coleções](admin/src/access/collections.ts) |
+| Sedes e Regionais | Entidade organizacional. **Parcial**. | `regionais` tem identidade, vínculo de capa e cadastro piloto com tipos `sede` e `regional`. Faltam os tipos restantes, a representação sem rota e as validações definitivas de publicação do RF-04. [Coleções](admin/src/access/collections.ts) |
+| Membros | Entidade de negócio regional. **Parcial**. | `membros` tem `titulo`, `patente`, vínculo e situação. Faltam cargo separado, foto e ordem. [Coleções](admin/src/access/collections.ts) |
+| Diretoria Nacional | Entidade de negócio nacional. **Parcial**. | `diretoria` tem `nomePublico`, vínculo opcional com membro, situação e foto por mídia. Faltam cargo, patente própria, unidade declarada e ordenação. [Coleções](admin/src/access/collections.ts) |
+| Agenda | Entidade de negócio com versões. **Parcial**. | `agenda` tem título, titularidade, capa e rascunhos. Faltam situação de negócio, categoria, organizador e contrato temporal. [Coleções](admin/src/access/collections.ts) |
+| Eventos | Entidade de negócio. **Parcial**. | `eventos` aceita compromisso, capa e um vídeo no recorte atual. Faltam campos editoriais obrigatórios e galerias ordenáveis. [Coleções](admin/src/access/collections.ts) |
+| Filantropia | Entidade de negócio sob gestão nacional. **Ausente** no admin. | O site tem ações recentes e históricas. Falta modelar ação, impacto confirmado e autorização de cada uso de mídia. [Acervo](web/app/filantropia/page.tsx) |
+| Mídias | Entidade de negócio com processamento operacional. **Parcial**. | `midias` cobre propriedade, tratamento, derivados, aprovação e pôster. Faltam vínculos contextualizados e cobertura completa de uso e retenção. [Coleção](admin/src/media/collection.ts) |
+| Galerias | Composição ordenada de relações. **Ausente** no admin. | O site usa listas locais, conjuntos de eventos e carrosséis. Falta uma composição ordenável por contexto. [Dados das sedes](web/data/sedes) |
+| Publicações | Coleção operacional e artefatos públicos. **Parcial**. | `publicacoes` registra fila e intenção. O contrato JSON v1 tem cinco seções e cobre um subconjunto de campos. Falta evoluir contrato e consumo institucional. [Fila](admin/src/publication/queue.ts) · [Contrato v1](admin/src/publication/contract.ts) |
+| Auditoria e histórico | Auditoria **existente** com escopo e proteção SQL no recorte atual. Histórico editorial **parcial**. | `poc_audit` é trilha aditiva. `_agenda_v` guarda versões da Agenda. As demais versões de conteúdo e a retenção definitiva exigem definição. [Migrações](admin/src/migrations) · [Coleções](admin/src/access/collections.ts) |
+| Configurações Globais e catálogos | Conjunto transversal. **Ausente** no Payload e **pendente de decisão** quanto ao conjunto editável e aos vocabulários institucionais. | O Payload registra coleções e endpoint de auditoria. Opções de tipo da unidade, mídia e estados operacionais estão em código. [Configuração Payload](admin/src/payload.config.ts) · [Design System, 6.13](ADMIN_DESIGN_SYSTEM.md#613-minha-conta-e-configurações-globais) |
+| Intenções, efeitos, testemunhos e quarentena | Estruturas operacionais de segurança **existentes** na fundação local. | A barreira, a autorização vinculada à transação e as evidências externas fazem parte do protocolo existente. A homologação permanece pendente. [Coordenação](admin/src/security/coordination.ts) · [Migrações e privilégios](admin/README.md#migrações-e-privilégios) |
+
+Minha Sede é a edição restrita de uma unidade. Painel e Central de Publicação consultam registros autorizados e seus estados. Minha Conta usa a conta administrativa. Um catálogo independente só se justifica quando houver identidade, ciclo de vida e referências próprias. [RF-02, RF-04, RF-10 e RF-12](ADMIN_PROJECT_SPEC.md) · [Design System](ADMIN_DESIGN_SYSTEM.md)
+
+## 2. Identidade, relacionamentos e estados
+
+As cardinalidades abaixo descrevem o domínio. Campos e representações novos são propostas técnicas desta etapa. Organização não implica uma hierarquia de subordinação entre unidades. O tipo de unidade e a existência de página própria são conceitos distintos. Uma Subsede Representativa sem rota continua identificável. [Modelo conceitual e RF-04](ADMIN_PROJECT_SPEC.md)
+
+```mermaid
+erDiagram
+    UNIDADE o|--o{ CONTA : atribuicao_condicional
+    UNIDADE ||--o{ MEMBRO : titularidade
+    UNIDADE o|--o{ DIRETOR : vinculo_institucional
+    MEMBRO o|--o{ DIRETOR : fonte_opcional
+    UNIDADE o|--o{ COMPROMISSO : escopo
+    UNIDADE o|--o{ EVENTO : escopo
+    UNIDADE o|--o{ ACAO_FILANTROPICA : responsabilidade
+    COMPROMISSO o|--o{ EVENTO : origem_opcional
+    UNIDADE o|--o{ MIDIA : titularidade
+    CONTA o|--o{ AUDITORIA : autoria_ou_sistema
+    UNIDADE o|--o{ AUDITORIA : contexto
+```
+
+- Uma conta Regional tem **exatamente uma unidade**. Cada unidade pode ter zero ou várias contas. Representar conta Geral com zero vínculo de atribuição. O vínculo com membro é independente. Elegibilidade de uma representação sem página para lotação administrativa exige confirmação institucional.
+- Membro tem exatamente uma titularidade regional. Transferência pelo Geral mantém identidade, autoria e histórico e revalida acessos e operações pendentes. Usar a trilha e as versões para representar o histórico antes de considerar uma coleção de movimentações.
+- A Diretoria tem escopo nacional. Unidade e membro são vínculos de referência opcionais. Reaproveitar dados e mídia por revisão autorizada e congelar o material publicado. Edição, transferência ou desativação regional e substituição ordinária de mídia preservam a publicação nacional até ação do Geral. Revogação de segurança prevalece quando aplicável.
+- Agenda e Eventos têm zero vínculo quando nacionais e uma unidade quando regionais. Evento pode apontar para um compromisso. Um compromisso pode ser referenciado por vários eventos no modelo proposto. Validar escopo dos dois lados. Reaproveitar dados durante uma ação explícita, sem sincronização implícita ou duplicação entre vistas. Filantropia usa unidade opcional apenas para responsabilidade. Sua gestão permanece com o Geral. [RN-02 a RN-07, RN-10, RN-12 e RN-18](ADMIN_PROJECT_SPEC.md)
+
+```mermaid
+erDiagram
+    CONTEXTO ||--o{ GALERIA : compoe
+    GALERIA ||--o{ ITEM_GALERIA : ordena
+    MIDIA ||--o{ ITEM_GALERIA : reutiliza
+    MIDIA o|--o{ VIDEO : e_poster_personalizado
+    CONTEUDO ||--o{ VERSAO : revisoes
+    PUBLICACAO ||--o{ SELECAO : registra
+    VERSAO ||--o{ SELECAO : revisao_alvo
+    PUBLICACAO ||--o| RELEASE : resultado
+```
+
+`CONTEXTO`, `VIDEO`, `CONTEUDO` e `SELECAO` representam papéis ou componentes lógicos, com `VIDEO` como subtipo de mídia. Uma galeria pertence a um contexto autorizado. Cada item referencia uma única mídia, reutilizável em outras galerias permitidas. Uma operação editorial seleciona uma ou mais revisões. Rollback de release e revogação usam alvos próprios e podem ter zero seleções. Uma tentativa ainda pode ter zero releases bem-sucedidas. [RF-09 e RF-12](ADMIN_PROJECT_SPEC.md) · [Publicação e segurança](ADMIN_ARCHITECTURE.md)
+
+| Dimensão | Contrato |
+| --- | --- |
+| Identidade | Preservar IDs internos quando apropriado. Slug, âncora e ID público são independentes de nome, data e posição. A PoC projeta identificadores derivados de chave privada. A continuidade desses IDs numa migração precisa ser planejada. Preservar identidade de membro em transferências, e chaves do acervo em versões e referências. |
+| Ordenação | Ordem manual em seu contexto para unidades, membros, Diretoria e itens de galeria. Proposta de inteiro com desempate estável por identificador. Ao importar, partir da ordem do acervo. Reordenação por operação autorizada, auditada e acessível. |
+| Estado de negócio | `ativo` de conta, unidade, membro e diretor. Situação de Agenda segue seu vocabulário aprovado. Desativar uma unidade preserva dados e situação individual de cada conta, invalida sessões regionais e revalida operações pendentes. Reativar exige novo login para contas autorizadas. |
+| Estado editorial | Rascunho, versão publicada e retirada são conceitos diferentes da situação de negócio. Prévia é uma leitura privada da revisão. Restaurar cria novo rascunho sob a autorização vigente. A publicação exige decisão explícita e validação no backend. |
+| Estado operacional | Trabalho persistido, revisão alvo, execução, falha, verificação e quarentena ficam separados do conteúdo. Nem uma falha nem um resultado incerto alteram automaticamente o estado editorial. Preservar a última release segura e revalidar pedido e operador antes de nova tentativa ou ativação. |
+| Vínculos e exposição | Payload `relationship` ou grupo para cardinalidades simples, composição ordenada para mídia. Derivar titularidade no servidor e validar operação, registro, campo, escopo e efeitos indiretos em leitura, escrita, versões e publicação. A projeção usa lista explícita de campos e derivados autorizados, com artefatos estáticos independentes do admin. |
+
+[RN-03 a RN-10, RN-15 e RN-18 a RN-22](ADMIN_PROJECT_SPEC.md) · [Projeção existente](admin/src/publication/projection.ts) · [Arquitetura](ADMIN_ARCHITECTURE.md)
+
+## 3. Dicionário lógico
+
+**Legenda.** `C` obrigatório para cadastro completo. `P` obrigatório para publicação. `Cond.` obrigatório na condição indicada. `O` opcional. `S` gerado ou controlado pelo servidor. Rascunhos podem guardar pendências onde previsto. **Pub** significa elegível para projeção após aprovação. **Adm** indica acesso administrativo autorizado. **Rest** limita o acesso ao servidor ou aos perfis e operações expressamente autorizados. Um asterisco após o identificador marca proposta técnica. Sem padrão aprovado ou observado, o campo permanece sem valor até preenchimento. Campos relacionados agrupados seguem o mesmo nível de acesso, salvo indicação. [Requisitos](ADMIN_PROJECT_SPEC.md) · [Coleções](admin/src/access/collections.ts)
+
+Campos transversais. `id` é chave interna gerada, única e estável, com inteiros nas coleções atuais e UUID em estruturas operacionais selecionadas. `createdAt` e `updatedAt` são instantes técnicos do servidor. São administrativos por padrão. `slug` ou `ancoraPublica`* preservam identificadores externos já publicados para entidades com rota ou âncora. `versao`* identifica revisão editorial para prévia, publicação explícita e proteção contra sobrescrita. Relações apontam para registros existentes e autorizados, com preservação de históricos e referências retidas. [Modelo conceitual](ADMIN_PROJECT_SPEC.md) · [Migração inicial](admin/src/migrations/20261201_130207_inicial.ts)
+
+### 3.1. Usuários administrativos e sessão
+
+Titularidade deriva da conta ativa e da unidade atribuída. Somente o Geral autorizado provisiona e altera autoridades. O titular gerencia sua própria senha e sessões sob política da Etapa 05.
+
+| Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Nome de exibição e e-mail | `nome`* texto, `email` e-mail | C para os dois campos, com e-mail único. Normalização e confirmação de troca na Etapa 05. | Adm · RF-01, RF-10, RN-01 |
+| Perfil e unidade atribuída | `perfil` enum, `regional` relação | C para perfil `geral` ou `regional`, sem padrão de permissão aprovado. Unidade Cond. para Regional, exatamente uma. | Rest · RF-10, RN-02 |
+| Situação da conta | `ativo` booleano | C. Padrão experimental `true`. Desativação revoga sessões. Preservar o último Geral ativo sob concorrência. | Adm · RN-07, RN-16 |
+| Datas e autoria de conta | `createdAt`, `criadoPor`* relação com conta, `ultimoAcessoEm`* instante | S. Registrar criador no fluxo normal. Último acesso vazio antes do primeiro. Identificar o processo de bootstrap na trilha é proposta técnica. | Rest · RF-10, CA-RF-10.1 |
+| Credencial, sessão e recuperação | `password` entrada, hash e salt do Payload, `users_sessions` vínculo interno, expiração e dados de recuperação | S. Sessões de uma só conta e segredos excluídos de logs, auditoria, backup de sessões e projeções. MFA, convite e política de recuperação são da Etapa 05. | Rest · RF-01, RN-07, RN-17, RNF-02 |
+
+### 3.2. Sedes, Regionais e representações
+
+O Geral controla identidade, classificação e ciclo de vida. Em Minha Sede o Regional edita apenas **Sobre a Sede, número do WhatsApp, Instagram, endereço, link da localização e imagem de capa**. A configuração do alt integra o uso da capa e respeita a titularidade da mídia. Rascunho pode ficar incompleto. [RF-04, RN-04 e CA-RF-04.2](ADMIN_PROJECT_SPEC.md) · [Minha Sede](ADMIN_DESIGN_SYSTEM.md#64-minha-sede)
+
+| Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Nome e tipo | `nome` texto, `tipo` vocabulário | C no cadastro de unidade com identidade própria. Preservar Sede Nacional, Regional, Subsede e Subsede Representativa. Valores técnicos novos devem mapear `sede` e `regional` existentes. | Pub · RF-04, RN-04 |
+| Identidade de apresentação | `slug` texto, `paginaPropria`* booleano ou tipo de apresentação, `referenciaHistorica`* texto | Slug C na PoC, Cond. para rota própria no modelo sugerido. Único no espaço de rotas. Para representação sem rota, preservar ID histórico e identidade própria. Nome e tipo mudam sob autorização sem troca implícita de URL. | Pub na rota ou chave pública, Adm para origem · RN-11, RN-21 |
+| Cidade, estado e representante exibido | `cidade`, `estado`, `representante`* textos | Cidade e estado conforme registro. Para Subsede Representativa sem página, registrar cidade, estado e representante conforme acervo validado. Vínculo do representante a membro carece de validação. | Pub · RF-04 e Design System 6.3 |
+| Descrição | `sobre` texto | P com página própria, dispensada para representação sem página. | Pub · RF-04, RN-18 |
+| Contatos, endereço e localização | `whatsapp`, `instagram`, `endereco`, `localizacao` textos e URL | O conforme a origem. Validar número, contato e URL. Gerar link de WhatsApp a partir do número. Contato temporário do acervo exige revisão antes de ser importado como oficial. | Pub · RN-04, RN-11 |
+| Coordenadas | `latitude`*, `longitude`* decimais | Cond. em par para posição de mapa. Preservar valor existente até atualização validada. Nenhum valor inferido. | Pub · RN-21, Design System 6.3 |
+| Capa e alt do uso | `capaMidia` relação, `altNoUso`* texto | P se página própria. Alternativa descritiva e não vazia. Dispensada a capa sem página própria. A referência fictícia `capa` em texto fica para reconciliação. | Pub apenas derivados e alt · RF-04, RF-09, RN-15 |
+| Ordem e situação | `ordem` inteiro, `ativo` booleano | S no controle de acesso e C para a situação. Padrões experimentais `0` e `true`. Reativação preserva registros e exige novo login das contas elegíveis. | Adm, ordem refletida na projeção · RN-04, RN-07, RN-08 |
+
+### 3.3. Membros e Diretoria Nacional
+
+Geral e Regional gerenciam membros conforme escopo. Transferência é exclusiva do Geral. Diretoria, inclusive seus vínculos, é gerida exclusivamente pelo Geral. Foto e alt são requisitos de publicação nos dois casos. [RF-03, RF-05 e RF-09](ADMIN_PROJECT_SPEC.md)
+
+| Entidade e campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Membro. Nome de exibição | `titulo` texto | C. Nome de exibição ou apelido. Proposta de manter `titulo` no Payload com rótulo específico. | Pub · RF-05 |
+| Membro. Patente e cargo | `patente` texto ou referência futura, `cargo`* texto | Patente C, cargo ou função O. Sem hierarquia presumida. | Pub · RF-05, RN-09 |
+| Membro. Unidade, ordem e situação | `regional` relação, `ordem`* inteiro, `ativo` booleano | C para os três campos. Uma unidade. Padrão observado apenas em `ativo=true`. Mudança regional explícita e auditada. Ordem manual acessível. | Adm, unidade e ordem conforme projeção · RN-07 a RN-10 |
+| Membro. Fotografia | `fotoMidia`* relação e alt no uso | P. Validar âmbito, aprovação e alt. O cadastro dispensa CPF, RG e endereço residencial. | Pub só derivado e alt · RF-05, RN-14, RN-15 |
+| Diretor. Nome e cargo | `nomePublico`, `cargo`* textos | C em ambos. Cargo admite repetição. | Pub · RF-03, RN-09 |
+| Diretor. Patente, unidade e membro referenciado | `patente`* texto ou relação futura, `regional`* e `membro` relações | O, no máximo um de cada. A unidade declarada não muda a titularidade nacional. Reaproveitamento controlado preserva a revisão nacional publicada. | Pub para patente e unidade aprovada, Adm para vínculo a membro · RF-03, RN-05 |
+| Diretor. Ordem, situação e fotografia | `ordem`* inteiro, `ativo` booleano, `capaMidia` relação | Ordem e situação C, foto P com alt. `ativo=true` na PoC. Inativação reversível preserva cadastro do membro vinculado. | Pub para foto, alt e ordem projetada, Adm para situação · RF-03, RN-07 a RN-09, RN-15 |
+
+### 3.4. Datas de Agenda, Eventos e Filantropia
+
+Proposta de componente `periodo`* com `inicio`*, `fim`* e `precisao`* por limite conhecido. Uma data completa registra ano, mês e dia, uma parcial guarda somente ano ou mês e ano. Validar calendário e ordem do período na precisão disponível. Hora local opcional não altera a data civil. Na Agenda, o modelo proposto trata a data inicial conhecida e a indicação pendente como alternativas e registra esta última em `dataADefinir`*. Em Eventos e Filantropia, publicação exige informação temporal conhecida, mesmo que parcial. Nenhum dia, mês, horário ou fuso artificial deve completar acervo histórico. Preservar o texto de origem quando a interpretação demandar revisão. [RN-13 e CA-RF-06.3, CA-RF-07.2 e CA-RF-08.2](ADMIN_PROJECT_SPEC.md)
+
+| Entidade e campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Agenda. Título, categoria e organizador | `titulo` texto, `categoria`* código ou relação, `organizador`* texto | P. Rótulos iniciais na seção 4. `titulo` é obrigatório no cadastro do recorte atual. Organizador não implica conta de usuário. | Pub · RF-06 |
+| Agenda. Situação do compromisso | `situacao`* vocabulário | P, sem padrão semântico. Cancelado pode continuar visível com estado correto. | Pub · RN-13, RF-06 |
+| Agenda. Âmbito e tempo | `regional` relação, `periodo`*, `dataADefinir`*, `horario`* hora local | Unidade Cond. se regional. P data inicial conhecida ou indicação explícita de data a definir. Para histórico, marcar precisão parcial. Fim e horário O. | Pub · RF-06, RN-12, RN-13, RN-18 |
+| Agenda. Divulgação | `local`*, `descricao`* textos, `linkExterno`* ou `linkMapa`* URL, `capaMidia` relação, `destaque`* booleano | O. Mídia publicada com alt. Destaque no próprio âmbito, com destaque nacional exclusivo do Geral. | Pub · RF-06, RN-06, RN-15 |
+| Evento. Título, categoria, tempo e descrição | `titulo` texto, `categoria`* código ou relação, `periodo`*, `descricao`* texto | P. Aceitar ano conhecido em histórico. Categoria é necessária para publicar e seu catálogo aguarda definição. | Pub · RF-07, RN-12, RN-13 |
+| Evento. Unidade responsável e compromisso | `regional`, `compromisso` relações | Unidade Cond. se regional, compromisso O. Criar evento independente ou reaproveitar dados autorizados. A regra existente da PoC exige mesmo âmbito para o vínculo, sujeita à validação institucional do caso regional–nacional. | Adm para vínculos internos e Pub para unidade na projeção · RF-07, RN-05, RN-12 |
+| Evento. Capa, cidade, estado, galerias e destaque | `capaMidia` relação, `cidade`*, `estado`* textos, `galerias`* composição, `destaque`* booleano | P capa e alt, rascunho sem capa permitido. Demais campos O. Galerias de foto e vídeo com ordem, pôster por vídeo e referências autorizadas. `videoMidia` é o vínculo único experimental. | Pub · RF-07, RF-09, RN-12, RN-15 |
+| Filantropia. Identificação, lugar e tempo | `titulo`*, `cidade`*, `estado`*, `descricao`* textos, `periodo`* | P. Data, período ou ano conhecido. Pode publicar sem capa ou mídia. | Pub · RF-08, RN-13 |
+| Filantropia. Unidade e apresentação | `regional`* relação, `apresentacao`* vocabulário | Unidade Cond. quando houver responsável regional, com gestão exclusiva do Geral. Apresentação recente/histórica é classificação proposta para a mesma entidade, com semântica a validar. | Pub conforme projeção · RF-08, RN-06, Design System 6.8 |
+| Filantropia. Instituição, tipos e destaque | `instituicao`* texto, `tiposAcao`* códigos ou relações, `destaque`* booleano | O. Catálogo e seleção múltipla dependem de confirmação. | Pub após aprovação · RF-08, Design System 6.8 |
+| Filantropia. Impacto e beneficiários | `impacto`* texto, `quantidadeBeneficiarios`* inteiro, `fonteConfirmacao`* referência mínima | O para impacto e quantidade, somente confirmados. Fonte interna proposta. Não converter ausência em zero nem confundir público potencial com beneficiários confirmados. | Pub só para informação confirmada, Rest para a fonte · RF-08, RN-14, RNF-03 |
+| Filantropia. Fotos, vídeos e autorização | `galerias`* composição, `autorizacaoDivulgacao`* evidência vinculada ao uso e à finalidade | Mídias O. Autorização Cond. para cada inclusão pública e alt para imagens. Permissão anterior não comprova outra finalidade. Evidência mínima, especialmente para crianças e pessoas vulneráveis. | Pub para derivados autorizados, Rest para a evidência · RF-08, RF-09, RN-14, RN-15 |
+
+### 3.5. Mídias e galerias
+
+Geral administra conforme a matriz de acesso. Regional usa e gerencia mídias e galerias autorizadas de sua unidade. Processamento pronto, aprovação editorial e presença numa release são condições diferentes. Original, rascunho, prévia e evidência de autorização permanecem privados. [RF-09, RN-05, RN-14, RN-15 e RN-22](ADMIN_PROJECT_SPEC.md) · [Arquitetura de mídia](ADMIN_ARCHITECTURE.md) · [Validação atual](admin/src/media/approval.ts)
+
+| Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Identidade e origem do envio | `uuid` UUID, `arquivo` texto, `tipo` enum, `tamanho` inteiro em bytes | S na reserva. UUID único. Tipos atuais `imagem` e `video`. Validar tipo real e tamanho do conteúdo, sem confiar no nome enviado. | Adm, nunca usar nome do original como endereço público · RF-09, RN-15 |
+| Escopo e autoria | `regional` relação, `operador` referência de conta | S deriva escopo nacional ou regional. Operador obrigatório na operação. Revalidação para evitar acesso por efeitos indiretos. | Rest · RN-03, RN-05, RN-15 |
+| Fase, aprovação e tentativas | `fase` enum, `publicado` booleano, `tentativa` contador, `expira` instante, `erro` código | S. PoC inicia em `reservada`, `publicado=false` e `tentativa=0`. Fases atuais `reservada`, `recebendo`, `pendente`, `processando`, `pronta`, `falhou`. `publicado` representa aprovação explícita no recorte atual. | Adm para estado e falha sanitizada, Rest para metadados da fila · RF-09, RNF-11 |
+| Integridade e derivados | `mime` texto, `digest` SHA-256, `largura`, `altura` inteiros, `duracao` decimal, `origem`, `otimizado`, `miniatura`, `poster` referências de objeto | S após validação quando aplicável. A integridade e a prontidão são condições para servir resultados. Deduplicação no mesmo âmbito é proposta e não deve revelar presença de arquivos em outro. | Rest para chaves e original. Pub somente referência do derivado autorizado na release · RF-09, RN-15, RNF-05 |
+| Texto alternativo | `alt` texto e `altNoUso`* texto | P para cada imagem publicada, inclusive reutilizada. Permitir alt contextual e definir precedência na validação e projeção da revisão. Valores vazios, só espaços ou não descritivos não atendem. | Pub para alt efetivo · RF-09, RN-15, CA-RF-09.3 |
+| Seleção de pôster | `poster` derivado automático, `segundo` número, `posterior` ID de mídia | Cond. ao publicar vídeo ter pôster válido. Automático, outro quadro ou imagem personalizada existente, pronta, validada, no mesmo âmbito e explicitamente aprovada com alt. Propor tornar `posterior` uma relação tipada mantendo os IDs existentes. | Pub para derivado aprovado, Adm para edição · RF-09, Design System 6.9 |
+| Galeria. Contexto e itens | `galerias`*, `itens`* grupos ordenados, `midia`* relação, `ordem`* inteiro | O conforme domínio. Se houver item, exige uma mídia autorizada e posição. A titularidade deriva do contexto e é verificada em todos os usos. Identidade própria de galeria apenas se necessária à reutilização. | Pub para itens autorizados, Adm para contexto e edição · RF-09, RN-08, RN-15 |
+| Integridade de usos e retenção | `referencias`* projeção de relações ativas, rascunhos e revisões; autorização de uso restrita | S. Impedir descarte com referência atual ou retida. Retirar publicação segundo autorização vigente. Revogação urgente pelo Geral preserva as evidências e bloqueia reintrodução por rollback. Retenção e exclusão controlada aguardam definição. | Rest · RN-15, RN-20, RN-22 |
+
+### 3.6. Publicações, releases e segurança
+
+Publicação regional autorizada é direta, com confirmação explícita da revisão e validação no backend. Rollback de release inteira e revogação urgente de mídia são operações do Geral. Despublicação e restauração editorial continuam vinculadas ao conteúdo autorizado. [RF-12 e RN-18 a RN-21](ADMIN_PROJECT_SPEC.md) · [Central de Publicação](ADMIN_DESIGN_SYSTEM.md#610-central-de-publicação) · [Arquitetura](ADMIN_ARCHITECTURE.md)
+
+| Campo ou estrutura | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Identidade, idempotência e destino do pedido | `publicacoes.id` inteiro, `chave`, `assinatura` textos, `release` UUID, `ambiente` enum | S. Unicidade de chave e UUID de release. Pedido durável e revisões coerentes, com separação por ambiente. | Rest, projeção do estado para console autorizado · RF-12, RN-19, fila atual |
+| Autor, escopo e intenção | `operador` referência, `escopo` referência opcional, `pedido` JSON validado | S. A intenção atual distingue publicação de seleções, rollback de release e revogação de mídia. Restringir restauração de release e revogação ao Geral, sem ampliar acesso do titular original na revalidação. | Rest · RN-03, RN-18 a RN-20, projeção atual |
+| Execução | `estado` enum, `tentativas` inteiro, `expira` instante, `erro` código, `etagEmAtivacao` texto | S. Estado inicial `pendente`, tentativas `0`. Os demais estados do trabalho na base são `processando`, `publicado` e `falhou`. A quarentena é um controle operacional separado. Resultado incerto exige reconciliação antes de repetir; publicação anterior segura permanece. | Adm para estado e erro sanitizado, Rest para controle · RF-12, RN-19, RNF-11 |
+| Release imutável | `versao`, `id`, `sequencia`, `ambiente`, `solicitadoEm`, `arquivos`, `midias` | S. Artefatos versionados com referências e checksums. Um registro de origem pode aparecer em vistas diferentes da mesma projeção. Adicionar Filantropia e outros campos requer evolução explícita do produtor e consumidor. | Pub para artefatos e referências permitidas, Rest para origem e operação · RN-12, RN-21, contrato v1 |
+| Manifesto e evidências | `ativa`, `anteriores`, `revogados`, `geracao`, `linhagem`, `revisao`, `diario`, `bloqueio`; `poc_security_intents`, `poc_security_effects`, `poc_recovery_guard`, testemunho e recibos | S, conforme protocolo existente, incluindo manifesto inicial sem release ativa, CAS e reconciliação. Histórico e revogações preservados. Evidência de segurança não vira conteúdo editorial. | Operacional, Rest para evidências e controles fora do contrato público · RN-07, RN-19 a RN-22, Etapa 04B |
+
+```mermaid
+flowchart LR
+    draft["Rascunho de conteúdo"] --> preview["Prévia privada"]
+    preview --> check["Confirmação explícita e validação no backend"]
+    check --> job["Pedido persistido"]
+    job --> run["Processamento e revalidação"]
+    run --> act["Ativação verificada da release"]
+    run --> safe["Falha ou incerteza: preservar última release segura"]
+    safe --> reconcile["Reconciliação e nova tentativa autorizada"]
+    reconcile --> run
+    act --> site["Site estático lê artefatos aprovados"]
+```
+
+### 3.7. Auditoria, histórico e configurações
+
+Auditoria é trilha de operações. Histórico editorial guarda as revisões restauráveis e o contexto de autorização. Configurações institucionais e catálogos são geridos pelo Geral. Uma preferência da própria conta ou telemetria de infraestrutura pertence a outro contexto. [RF-10 a RF-12, RN-03, RN-17 e RN-20](ADMIN_PROJECT_SPEC.md) · [Design System 6.12 e 6.13](ADMIN_DESIGN_SYSTEM.md) · [ACLs e limites da auditoria](admin/README.md#migrações-e-privilégios)
+
+| Campo ou estrutura | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
+| --- | --- | --- | --- |
+| Auditoria. Identidade, instante e autoria | `poc_audit.id` UUID, `instante` instante, `operador` referência lógica, `processo` texto | S. UUID e instante gerados. Autor de ação atribuível, ou processo quando sistêmico. Manter vínculo interpretável após inativação. | Rest, consulta autorizada · RF-11, RN-17 |
+| Auditoria. Alvo, escopo e contexto | `ambiente`, `regional`, `entidade`, `registro`, `operacao`, `resultado`, `correlacao`, `janela`; `anterior`, `novo` JSON sanitizado | S. Contexto regional e alvo quando aplicáveis. Valores pertinentes, sem senha, token, segredo ou documento desnecessário. ACLs e trigger protegem registros existentes. O `INSERT` do runtime tem limite conhecido de autenticidade. | Rest, Geral e Regional com escopo autorizado · RN-03, RN-17, RNF-03, RNF-11 |
+| Histórico. Revisão e dados | `_agenda_v` no recorte atual; `versao`*, referência ao registro, revisão anterior, titularidade e referências de mídia | S. Preservar autoria e integridade dos vínculos. Restauração autorizada vira rascunho. Comparação e retenção não expõem versões de outro âmbito. | Rest · RF-11, RN-15, RN-20 |
+| Configuração. Dados institucionais | `configuracoes`* global do Payload; `nomeInstitucional`*, `contatos`*, `redesSociais`*, `midiasInstitucionais`* | Lista de campos proposta, sujeita ao mapeamento e autorização. Validar vínculos nacionais e separar alteração administrativa da projeção aprovada. | Adm, Pub apenas para projeção autorizada · RN-06, Design System 6.13 |
+| Catálogo. Identidade e ciclo de vida | `codigo`*, `rotulo`* textos, `ordem`* inteiro, `ativo`* booleano | Proposta C em catálogos editáveis que vierem a ser confirmados. Código estável. Inativação reversível preserva histórico e restringe novas atribuições. | Adm, rótulo Pub quando usado · Design System 6.13 |
+| Configuração. Limites operacionais | `cotasRegionais`* relação unidade/bytes, `limiteGlobal`* bytes | Proposta condicionada à homologação. Respeitar total global e consumo e reservas vigentes. Credenciais, segurança, deploy e parâmetros de infraestrutura permanecem fora de edição. | Rest · RNF-02, RNF-10, Design System 6.13 |
+
+## 4. Catálogos e decisões
+
+| Tema | Classificação | Contrato e encaminhamento |
+| --- | --- | --- |
+| Tipos de unidade | Aprovada | Sede Nacional, Regional, Subsede e Subsede Representativa. Distinguir o tipo organizacional da existência de página própria. A representação sem página mantém sua entrada institucional. Preservar nomes, localidades e identidade pública. |
+| Vínculos institucionais | Pendente de validação institucional | Confirmar quais unidades podem receber contas Regionais, se há relação formal de subordinação entre unidades e quais localidades e slugs representam cada unidade. O rótulo regional do protótipo, isoladamente, não determina esses vínculos. |
+| Patentes | Aprovada | Patente é distinta de cargo. Os valores que identificam os membros no acervo devem ser preservados. |
+| Catálogo de patentes | Pendente de validação institucional | Confirmar valores, grafias e eventual ordenação oficial. O campo `role` do site mistura patente e cargo em alguns registros e não estabelece hierarquia. |
+| Identidade dos itens dos catálogos | Proposta técnica | Para catálogos confirmados, representar código estável, rótulo editável, ordem explícita quando pertinente e inativação que preserve vínculos históricos. Valores técnicos de estado mantêm contratos próprios. |
+| Cargos | Aprovada | Cargo admite repetição na Diretoria e é independente de patente. Partir do registro textual de cargo no fluxo de Diretoria. Confirmar grafias na revisão do acervo. |
+| Categorias da Agenda | Aprovada | Sede Aberta, Bate e Volta, Encontro Nacional, Encontro Motociclístico, Aniversário, Confraternização, Ação Social e Outros. O protótipo cobre apenas um subconjunto. |
+| Situações da Agenda | Aprovada | A confirmar, Confirmado, Adiado, Cancelado e Realizado. Expressar data a definir separadamente. Preservar um compromisso cancelado quando a consulta pública for pertinente. |
+| Categorias de Eventos | Pendente de validação institucional | A categoria já é obrigatória na publicação. Confirmar os valores e o mapeamento histórico e decidir se o catálogo será compartilhado com a Agenda, como indicado no Design System, ou se haverá valores e aplicabilidades distintos. |
+| Vínculo Evento–Agenda | Pendente de validação institucional | O vínculo opcional e o isolamento de efeitos indiretos estão aprovados. Confirmar em quais casos uma origem nacional e uma regional podem ser vinculadas e quais dados podem ser reaproveitados. Manter a validação de escopo vigente até essa definição. |
+| Ações de Filantropia | Pendente de validação institucional | O tipo de doação é opcional. Confirmar se será texto ou catálogo e quais rótulos históricos devem ser preservados. Confirmar o critério editorial para distinguir ações recentes e históricas sem derivar datas ausentes. |
+| Estados internos e situação de negócio | Aprovada | Ciclos editorial, de processamento e de publicação têm semânticas distintas. Proteger transições operacionais com o protocolo vigente. Rótulos de interface podem acompanhar os códigos internos definidos em cada contrato. |
+| Configurações e preferências | Aprovada | Geral administra configurações institucionais. Preferências de Minha Conta são do próprio usuário. Parâmetros de ambiente, segredos e controles de infraestrutura seguem gestão protegida. |
+| Campos das configurações globais | Proposta técnica | Nome institucional, contatos, redes sociais, mídias institucionais e cotas dentro dos limites homologados. Confirmar quais dados efetivamente precisam de edição e de projeção pública. Campos de mapa e integração permanecem condicionados à validação do mecanismo e do acervo. |
+| Autenticação, retenção e remoção permanente | Reservada para etapa futura | Autenticação e permissões definitivas seguem a Etapa 05. Definir procedimento de retenção, exclusão controlada e comprovação operacional nas etapas responsáveis, respeitando RN-22. |
+
+[Requisitos dos catálogos e permissões](ADMIN_PROJECT_SPEC.md) · [Design System 6.13](ADMIN_DESIGN_SYSTEM.md#613-minha-conta-e-configurações-globais)
+
+## 5. Compatibilidade com o site institucional
+
+| Acervo consultado | Evidência e necessidade para o contrato |
+| --- | --- |
+| Unidades com página própria | O site tipa `Sede`, `Regional` e `Subsede`, com slugs usados nas rotas estáticas. Há capa, alt opcional na origem, endereço e dados de mapa, incluindo coordenadas e URL. Preservar a correspondência do slug, validar contato e mapa, manter as coordenadas disponíveis e registrar lacunas de alt para revisão. [Dados de sedes](web/data/sedes/sedes.ts) · [Rota por slug](web/app/sedes/%5Bslug%5D/page.tsx) |
+| Subsedes Representativas | O registro separado traz identificador, localidade, representante e contato que pode estar ausente ou ser provisório. Preservar as referências e validar qualquer contato antes de publicar. Manter o formato sem rota própria quando aplicável. [Representações](web/data/sedes/representative-subsedes.ts) |
+| Diretoria e membros | A Diretoria reaproveita uma referência do acervo de membros de Brasília. Preservar identidade, ordenação, fotos e rótulos de origem para confirmar o mapeamento entre cargo e patente. A projeção nacional continua sob decisão do Geral. [Diretoria](web/data/leadership.ts) · [Membros de Brasília](web/data/sedes/brasilia/members.ts) |
+| Agenda | Existem rótulos de data mantidos editorialmente, entradas com data a definir, períodos e âncoras de mês. Vincular visões da Agenda e da unidade por mapeamento validado, tratando períodos entre meses e a precisão disponível. [Agenda](web/app/agenda/page.tsx) · [Compromissos de Brasília](web/data/sedes/brasilia/open-house-events.ts) |
+| Eventos e galerias | A página geral referencia seções regionais, como `/sedes/brasilia#sede-aberta-11-04-26`, e uma página nacional canônica com seções `#encontro-nacional` e `#estrada`. Preservar URLs, âncoras, ordem das galerias, arquivos e metadados, inclusive alt e pôster por vídeo. [Eventos](web/app/eventos/page.tsx) · [Encontro Nacional](web/app/eventos/encontro-nacional/page.tsx) |
+| Filantropia | A página diferencia conteúdo recente de histórico, com âncoras próprias de ações. Preservar datas parciais, referências e mídias que tenham divulgação autorizada. Números e beneficiários permanecem ausentes quando não confirmados. [Filantropia](web/app/filantropia/page.tsx) |
+| Metadados e SEO | Inventariar títulos, descrições, URLs canônicas e metadados de compartilhamento a partir do layout e das páginas de origem. Conferir a indexação e a compatibilidade da geração estática com as URLs alimentadas pela release. [Layout público](web/app/layout.tsx) · [Metadados do Encontro Nacional](web/app/eventos/encontro-nacional/page.tsx) |
+
+Para a Etapa 10, propõe-se um mapeamento de origem com referência legada, ID do domínio, URL e âncora públicas, unidade validada, versão de origem e lacunas para revisão. Aplicar o mapa para preservar relações em reimportações e exportações, evitar duplicidades e comparar o acervo público antes e depois da integração. Manter as referências históricas existentes durante a revisão de lacunas, inclusive de descrição, capa e alt. Nenhuma lacuna justifica preencher informações desconhecidas ou despublicar automaticamente. [RN-13, RN-21, RNF-12, RNF-15 e critérios correspondentes](ADMIN_PROJECT_SPEC.md) · [Arquitetura da publicação](ADMIN_ARCHITECTURE.md)
+
+### Compatibilidade de identificadores
+
+A proposta mantém os identificadores adequados já usados por API e persistência. A mudança de `posterior` de número para relacionamento requer migração de referências e avaliação da coluna física, dos joins e do DTO. A substituição da capa experimental `capa` por referência a `capaMidia`, onde aplicável, requer mapeamento e revisão dos registros sem referência verificável. A adoção de itens ordenados para mídias hoje ligadas por `videoMidia` deve transportar o vínculo e sua ordem. As mudanças são propostas de representação sujeitas à revisão, com efeitos sobre consultas, índices, geração de tipos, projeções, versões e autorizações. `titulo`, `nomePublico`, `regional` e os IDs de URLs e âncoras mantêm a identidade descrita no dicionário. Nenhuma renomeação física é aprovada nesta etapa.
+
+## 6. Sequência proposta da Etapa 04C
+
+| Etapa | Entrega e dependências |
+| --- | --- |
+| 04C.01 — Contrato e inventário do domínio | Inventário, modelo lógico, rastreabilidade e questões para validação. Referência para todas as etapas seguintes. |
+| 04C.02 — Identidade e estrutura organizacional | Definir bases de contas, unidades e titularidade após a revisão do contrato, usando confirmações institucionais sobre vínculos. |
+| 04C.03 — Membros e Diretoria Nacional | Usar unidades e titularidade de 04C.02. Confirmar o mapeamento de cargo e patente e o contrato de referências de fotografia antes de consolidar vínculos. |
+| 04C.04 — Agenda, Eventos e Filantropia | Usar unidades de 04C.02 e a representação de datas e reutilização deste contrato. Depender da confirmação das taxonomias e das regras de vínculo aplicáveis. |
+| 04C.05 — Mídias, Galerias e Configurações | Consolidar referências, cotas e classificações de mídia e catálogos. Acordar o formato dos vínculos antes de integrar as coleções consumidoras de 04C.03 e 04C.04. |
+| 04C.06 — Validação integrada do domínio | Validar integridade, permissões e isolamento, transições, recuperação, retenção de referências, exportação e compatibilidade com dados representativos após 04C.02 a 04C.05. |
+
+O roteiro aprovado preserva a Etapa 05 para autenticação e permissões, 06 para gestão da Diretoria, 07 para gestão de sedes e membros, 08 para Agenda e Eventos, 09 para Filantropia e mídias, 10 para integração com o site institucional, 11 para auditoria e homologação, e 12 para implantação em produção. [Roteiro da especificação](ADMIN_PROJECT_SPEC.md#11-roteiro-de-desenvolvimento) · [Roteiro da arquitetura](ADMIN_ARCHITECTURE.md#13-roteiro-de-implementação)
+
+A evolução do esquema usará migrações novas e versionadas, mantendo a sequência `20261201_130207_inicial`, `20261201_130208_seguranca`, `20261201_130209_privilegios` e `20261201_130210_testemunho`. Usar um mapa verificável de IDs e relacionamentos, inclusive de versões, e preservar dados, ACLs, triggers críticos e auditoria. Alterações devem manter a verificação de prontidão sem DDL no runtime, as vinculações de autorização, o protocolo de consistência, os testemunhos, o fencing, a ativação condicional, a quarentena e a reconciliação. A exportação deve reconstruir relações, versões e referências a arquivos em ambiente autorizado. [Manifesto das migrações](admin/src/migrations/manifest.ts) · [Migrações e privilégios](admin/README.md#migrações-e-privilégios) · [RNF-15](ADMIN_PROJECT_SPEC.md)
+
+Custo incremental de infraestrutura da Etapa 04C.01 de **R$ 0,00**. O teto operacional aprovado para o MVP continua em R$ 50,00/mês, no cenário documentado. [Estimativa de custos](ADMIN_COST_ESTIMATE.md)
+
+## 7. Matriz de rastreabilidade e lacunas
+
+A matriz relaciona as regras e cenários oficiais às próximas verificações do domínio. Os cenários permanecem critérios de implementação e homologação. [Especificação e critérios de aceite](ADMIN_PROJECT_SPEC.md#10-critérios-de-aceite)
+
+| Domínio | Requisitos e regras | Critérios de aceite | Lacuna ou decisão a acompanhar |
+| --- | --- | --- | --- |
+| Contas, papéis e sessões | RF-01, RF-10, RN-01, RN-02, RN-03, RN-07, RN-16, RNF-02 | CA-RF-01.1, CA-RF-01.2, CA-RF-10.1, CA-RF-10.2, CA-RNF-02 | Consolidar conta individual, criação por Geral, recuperação, metadados, garantia do último Geral ativo, revogação e revalidação na inativação da unidade. |
+| Painel e configurações | RF-02, RN-03, RN-06, RNF-01, RNF-02, RNF-10, RNF-11 | CA-RF-02.1, CA-RNF-01, CA-RNF-02, CA-RNF-10, CA-RNF-11 | Projetar indicadores no escopo e validar quais configurações e catálogos podem ser geridos pelo Geral. |
+| Diretoria | RF-03, RN-05, RN-07, RN-08, RN-09, RNF-04 | CA-RF-03.1, CA-RF-03.2, CA-RNF-04 | Isolar a projeção nacional da regional. Implementar independência, ordenação acessível e foto com alt na publicação. |
+| Unidades e Minha Sede | RF-04, RN-02, RN-04, RN-06, RN-07, RN-08, RN-11, RN-18, RN-21 | CA-RF-04.1, CA-RF-04.2, CA-RNF-02, CA-RNF-12 | Validar tipos e vínculos, os seis campos, contatos, descrição, capa e alt em unidades com página própria, além de reativação com nova sessão. |
+| Membros | RF-05, RN-05, RN-07, RN-08, RN-09, RN-10, RN-14, RNF-03, RNF-04 | CA-RF-05.1, CA-RF-05.2, CA-RNF-03, CA-RNF-04 | Criar cadastro com escopo e titularidade, transferência auditada, inativação reversível e catálogo de patentes sujeito à validação. |
+| Agenda | RF-06, RN-06, RN-12, RN-13, RN-18, RNF-09 | CA-RF-06.1, CA-RF-06.2, CA-RF-06.3, CA-RNF-09 | Completar categorias e situações, validar titularidade e precisão de datas, eliminar duplicação de origem. |
+| Eventos | RF-07, RN-05, RN-06, RN-12, RN-13, RN-18, RN-21 | CA-RF-07.1, CA-RF-07.2, CA-RNF-12 | Confirmar categorias e regras de vínculo. Exigir capa com alt e preservar localidade opcional e datas históricas parciais. |
+| Filantropia | RF-08, RN-06, RN-13, RN-14, RN-18, RNF-03 | CA-RF-08.1, CA-RF-08.2, CA-RNF-03 | Gestão pelo Geral. Confirmar valores editoriais, modelar dados sociais opcionais e exigir autorização de divulgação das mídias usadas. |
+| Mídias e galerias | RF-09, RN-05, RN-08, RN-14, RN-15, RN-22, RNF-02, RNF-03, RNF-05 | CA-RF-09.1, CA-RF-09.2, CA-RF-09.3, CA-RNF-02, CA-RNF-03, CA-RNF-05 | Integrar galeria ordenada, validar o alt por uso, proteger originais e pôsteres e impedir exclusão quando houver referência protegida. |
+| Publicação e recuperação | RF-12, RN-03, RN-18, RN-19, RN-20, RN-21, RNF-06, RNF-07, RNF-11, RNF-13 | CA-RF-12.1, CA-RF-12.2, CA-RF-12.3, CA-RF-12.4, CA-RNF-06, CA-RNF-07, CA-RNF-11, CA-RNF-13 | Ampliar cobertura editorial e homologar isolamento da prévia, concorrência, continuidade da release, restauração e rollback. |
+| Auditoria, histórico e portabilidade | RF-11, RN-03, RN-10, RN-15, RN-17, RN-20, RN-22, RNF-03, RNF-08, RNF-15 | CA-RF-11.1, CA-RF-11.2, CA-RNF-03, CA-RNF-08, CA-RNF-15 | Consolidar versões e escopo de consulta, testar exportação reconstruível e definir procedimento de retenção e exclusão controlada. |
+| Compatibilidade pública e custo | RF-04, RF-07, RF-12, RN-21, RNF-06, RNF-10, RNF-12, RNF-14 | CA-RF-12.4, CA-RNF-06, CA-RNF-10, CA-RNF-12, CA-RNF-14 | Homologar preservação de URLs e conteúdo estático. Confirmar condições de licença e custo medido dos componentes da solução. |
+
+Permanecem os bloqueadores da arquitetura, incluindo homologação do runtime e banco definitivos, isolamento e autenticação, publicação e armazenamento com credenciais segregadas, evidências de concorrência e recuperação, privacidade, acessibilidade e custo. O inventário documenta evidências do recorte existente e o trabalho restante, sem aprovar implementação ou operação em produção. [Bloqueadores e condições de homologação](ADMIN_ARCHITECTURE.md#10-validação-e-critérios-obrigatórios-para-produção)
