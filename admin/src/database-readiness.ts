@@ -1,0 +1,161 @@
+import { randomUUID } from 'node:crypto'
+import { migrationNames } from './migrations/manifest.ts'
+import { securityProof } from './security/database-proof.ts'
+import { assertOperational, type DatabaseClient } from './security/database.ts'
+
+export async function appliedMigrations(client: DatabaseClient) {
+  const { rows: [table] } = await client.query<{ exists: boolean }>(
+    "SELECT to_regclass('public.payload_migrations') IS NOT NULL AS exists",
+  )
+  if (!table?.exists) return []
+  const { rows } = await client.query<{ name: string; batch: string | null }>(
+    'SELECT name, batch::text FROM public.payload_migrations ORDER BY id',
+  )
+  if (rows.some(({ name, batch }, index) => name !== migrationNames[index] || !/^[1-9][0-9]*$/.test(batch ?? ''))) {
+    throw new Error('Histórico de migrações incompatível.')
+  }
+  return rows.map(row => row.name)
+}
+
+export async function assertDatabaseReady(client: DatabaseClient) {
+  try {
+    const applied = await appliedMigrations(client)
+    if (applied.length !== migrationNames.length) throw new Error()
+
+    const { rows: [structure] } = await client.query<{ valid: boolean }>(`
+      SELECT NOT EXISTS (
+        SELECT FROM unnest(ARRAY['users_sessions', 'users', 'regionais', 'membros', 'agenda', '_agenda_v',
+          'eventos', 'diretoria', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
+          'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
+        WHERE to_regclass('public.' || name) IS NULL
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('poc_audit', 'id', 'uuid', true), ('poc_audit', 'instante', 'timestamp with time zone', true),
+          ('poc_audit', 'operador', 'integer', false), ('poc_audit', 'processo', 'text', false),
+          ('poc_audit', 'ambiente', 'text', true), ('poc_audit', 'regional', 'integer', false),
+          ('poc_audit', 'operacao', 'text', true), ('poc_audit', 'entidade', 'text', true),
+          ('poc_audit', 'registro', 'text', false), ('poc_audit', 'anterior', 'jsonb', false),
+          ('poc_audit', 'novo', 'jsonb', false), ('poc_audit', 'resultado', 'text', true),
+          ('poc_audit', 'correlacao', 'uuid', true), ('poc_audit', 'janela', 'timestamp with time zone', false),
+          ('poc_security_intents', 'id', 'uuid', true), ('poc_security_intents', 'saida', 'uuid', true),
+          ('poc_security_intents', 'ambiente', 'text', true), ('poc_security_intents', 'entidade', 'text', true),
+          ('poc_security_intents', 'registro', 'integer', true), ('poc_security_intents', 'linhagem', 'uuid', false),
+          ('poc_security_intents', 'revisao', 'bigint', false), ('poc_security_intents', 'release_observada', 'uuid', false),
+          ('poc_security_intents', 'estado', 'text', true), ('poc_security_effects', 'id', 'uuid', true),
+          ('poc_security_effects', 'entidade', 'text', true), ('poc_security_effects', 'registro', 'integer', true),
+          ('poc_security_effects', 'xid', 'xid8', true), ('poc_security_effects', 'aplicado', 'boolean', true),
+          ('poc_recovery_guard', 'id', 'integer', true), ('poc_recovery_guard', 'bloqueado', 'boolean', true)
+        ) AS c(table_name, column_name, data_type, required)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_catalog.pg_attribute a
+          WHERE a.attrelid = to_regclass('public.' || c.table_name) AND a.attname = c.column_name
+            AND a.attnum > 0 AND NOT a.attisdropped AND a.atttypid = to_regtype(c.data_type)
+            AND a.attnotnull = c.required
+        )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('users', 'poc_security_barrier', 'poc_require_security_barrier', 19, NULL),
+          ('regionais', 'poc_security_barrier', 'poc_require_security_barrier', 19, NULL),
+          ('membros', 'poc_security_barrier', 'poc_require_security_barrier', 19, NULL),
+          ('midias', 'poc_security_barrier', 'poc_require_security_barrier', 19, NULL),
+          ('users', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
+          ('regionais', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
+          ('membros', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
+          ('midias', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
+          ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo'),
+          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id'),
+          ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id'),
+          ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
+          ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id'),
+          ('eventos', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,compromisso_id,capa_midia_id,video_midia_id'),
+          ('diretoria', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,membro_id,capa_midia_id'),
+          ('publicacoes', 'poc_audit', 'poc_audit_mutation', 21, 'estado,tentativas,erro'),
+          ('poc_audit', 'poc_keep_audit', 'poc_keep_audit', 58, NULL)
+        ) AS expected(table_name, trigger_name, function_name, event_mask, args)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_catalog.pg_trigger
+          WHERE tgrelid = to_regclass('public.' || expected.table_name)
+            AND tgname = expected.trigger_name AND tgenabled IN ('O', 'A')
+            AND tgfoid = to_regprocedure('public.' || expected.function_name || '()')
+            AND tgtype = expected.event_mask
+            AND tgargs = coalesce((
+              SELECT string_agg(convert_to(field, 'UTF8') || decode('00', 'hex'), ''::bytea ORDER BY position)
+              FROM unnest(string_to_array(expected.args, ',')) WITH ORDINALITY AS fields(field, position)
+            ), ''::bytea)
+            AND tgqual IS NULL AND tgattr::text = '' AND NOT tgisinternal
+        )
+      ) AND EXISTS (
+        SELECT FROM pg_catalog.pg_index i
+        JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_catalog.pg_am am ON am.oid = idx.relam
+        JOIN pg_catalog.pg_attribute a ON a.attrelid = i.indrelid AND a.attnum = i.indkey[0]
+        WHERE i.indexrelid = to_regclass('public.poc_security_pending')
+          AND i.indrelid = to_regclass('public.poc_security_intents') AND a.attname = 'ambiente'
+          AND am.amname = 'btree' AND i.indisunique AND i.indimmediate
+          AND i.indisvalid AND i.indisready AND i.indislive AND i.indnatts = 1
+          AND pg_get_expr(i.indpred, i.indrelid) = '(estado = ''pendente''::text)'
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('poc_security_apply(text,text)', true), ('poc_security_apply_internal(text,text)', true),
+          ('poc_security_witness(text,text)', true), ('poc_security_arm_mac(jsonb)', true),
+          ('poc_security_assert_key(text,text)', true), ('poc_security_lock_intent(uuid,text)', true),
+          ('poc_lock_backup()', true), ('poc_require_security_barrier()', true),
+          ('poc_audit_mutation()', false), ('poc_keep_audit()', false)
+        ) AS expected(signature, privileged)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_catalog.pg_proc p
+          WHERE p.oid = to_regprocedure('public.' || expected.signature)
+            AND p.prokind = 'f' AND p.prosecdef = expected.privileged
+            AND (NOT expected.privileged OR p.proconfig = ARRAY['search_path=pg_catalog, pg_temp'])
+        )
+      ) AS valid
+    `)
+    if (!structure?.valid) throw new Error()
+  } catch {
+    throw new Error('Banco sem as estruturas e migrações exigidas pelo runtime.')
+  }
+
+  await assertOperational(client)
+  const { rows: [role] } = await client.query<{ restricted: boolean }>(`
+    WITH reachable AS (
+      SELECT * FROM pg_catalog.pg_roles
+      WHERE pg_has_role(session_user, oid, 'SET') OR pg_has_role(session_user, oid, 'USAGE')
+    ), protected_owners AS (
+      SELECT datdba AS owner FROM pg_catalog.pg_database WHERE datname = current_database()
+      UNION SELECT nspowner FROM pg_catalog.pg_namespace WHERE nspname IN ('public', 'ospapas_private')
+      UNION SELECT relowner FROM pg_catalog.pg_class
+        WHERE relnamespace IN ('public'::regnamespace, 'ospapas_private'::regnamespace)
+      UNION SELECT proowner FROM pg_catalog.pg_proc
+        WHERE pronamespace IN ('public'::regnamespace, 'ospapas_private'::regnamespace)
+    )
+    SELECT pg_has_role(session_user, 'ospapas_runtime', 'USAGE') AND NOT EXISTS (
+      SELECT FROM reachable r
+      WHERE r.rolsuper OR r.rolcreaterole OR r.rolcreatedb OR r.rolreplication OR r.rolbypassrls
+        OR r.rolname IN ('pg_read_all_data', 'pg_write_all_data', 'pg_read_server_files', 'pg_write_server_files',
+          'pg_execute_server_program', 'pg_signal_backend', 'pg_checkpoint', 'pg_maintain', 'pg_create_subscription')
+        OR has_database_privilege(r.oid, current_database(), 'CREATE, TEMP')
+        OR has_schema_privilege(r.oid, 'ospapas_private', 'USAGE')
+        OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET')
+        OR has_table_privilege(r.oid, 'public.poc_audit', 'UPDATE, DELETE, TRUNCATE, TRIGGER')
+        OR EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
+        OR EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND m.admin_option)
+        OR EXISTS (SELECT FROM protected_owners o WHERE pg_has_role(r.oid, o.owner, 'USAGE'))
+        OR EXISTS (
+          SELECT FROM unnest(ARRAY['poc_security_intents', 'poc_security_effects', 'poc_recovery_guard', 'payload_migrations']) AS name
+          WHERE has_table_privilege(r.oid, 'public.' || name, 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+        )
+        OR EXISTS (
+          SELECT FROM unnest(ARRAY['poc_security_apply_internal(text,text)', 'poc_security_arm_mac(jsonb)',
+            'poc_security_assert_key(text,text)']) AS signature
+          WHERE has_function_privilege(r.oid, 'public.' || signature, 'EXECUTE')
+        )
+    ) AS restricted
+  `)
+  if (!role?.restricted) throw new Error('Use o papel de runtime com privilégios restritos.')
+  try {
+    await client.query('SELECT public.poc_security_apply($1, $2)', securityProof(['init', randomUUID()]))
+  } catch {
+    throw new Error('Chave de coordenação ausente ou incompatível.')
+  }
+}

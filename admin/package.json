@@ -9,7 +9,10 @@
   "scripts": {
     "dev": "node scripts/next.mjs dev",
     "build": "node scripts/next.mjs build",
-    "db:prepare": "node --env-file-if-exists=.env.poc src/prepare-db.ts",
+    "db:migrate": "node --env-file-if-exists=.env.poc src/migrate-db.ts",
+    "db:prepare": "npm run db:migrate && npm run db:bootstrap",
+    "db:bootstrap": "node --env-file-if-exists=.env.poc src/prepare-db.ts",
+    "test:database": "node --env-file-if-exists=.env.poc --test tests/database.integration.ts",
     "lint": "eslint .",
     "typecheck": "tsc --noEmit",
     "test:config": "node --test tests/config.test.ts",

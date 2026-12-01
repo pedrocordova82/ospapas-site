@@ -1,3 +1,4 @@
+import { fixtureDatabase } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
@@ -80,7 +81,7 @@ async function persisted(collection: Content, id: number) {
   return (await payload.findByID({ collection, id, depth: 0, overrideAccess: true })) as Doc
 }
 
-async function start() {
+async function start(databaseURL?: string) {
   const listener = createServer().listen(0, '127.0.0.1')
   await once(listener, 'listening')
   const address = listener.address()
@@ -89,6 +90,9 @@ async function start() {
   await new Promise<void>((resolve, reject) => listener.close(error => error ? reject(error) : resolve()))
   base = `http://127.0.0.1:${port}`
   const runtime: NodeJS.ProcessEnv = { ...process.env, NODE_ENV: 'production', PORT: String(port), HOSTNAME: '127.0.0.1' }
+  if (databaseURL) runtime.DATABASE_URL = databaseURL
+  delete runtime.DATABASE_MIGRATION_URL
+  delete runtime.POC_FIXTURE_DATABASE_URL
   delete runtime.POC_ADMIN_EMAIL
   delete runtime.POC_ADMIN_PASSWORD
   delete runtime.POC_PREPARE_SCHEMA
@@ -384,7 +388,7 @@ test('Reinício do standalone preserva dados e autorização; pool local permane
 
 test('Standalone DEV recusa banco com esquema compatível sem a marca e preserva o health check', async () => {
   await stop()
-  const database = await assertDisposableDatabase()
+  const database = await fixtureDatabase('DATABASE_MIGRATION_URL')
   const dir = await mkdtemp(join(tmpdir(), 'ospapas-marca-teste-'))
   try {
     const run = await postgres(database, dir)
@@ -417,4 +421,14 @@ test('Standalone DEV recusa banco com esquema compatível sem a marca e preserva
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+})
+
+
+test('Health check standalone permanece disponível com PostgreSQL inacessível', async () => {
+  await stop()
+  const unavailable = await assertDisposableDatabase()
+  unavailable.port = '1'
+  await start(unavailable.href)
+  await denied(await api('users/me'), [500])
+  assert.deepEqual(await json(await fetch(base + '/healthz')), { status: 'ok' })
 })

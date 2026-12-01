@@ -1,3 +1,4 @@
+import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -218,7 +219,14 @@ test('Auditoria registra autoria, aprovação e publicação com leitura restrit
   const exported = JSON.stringify(forGeneral)
   assert.doesNotMatch(exported, /example\.invalid|Nome pessoal fictício|Imagem azul|senha|password|token|digest|otimizado/i)
   assert.ok([404, 405].includes((await api('auditoria', general, 'DELETE')).status))
-  await assert.rejects(mediaPool(payload).query('UPDATE poc_audit SET operacao = operacao'), /somente para acréscimo/)
+  const rewrite = 'UPDATE poc_audit SET operacao = operacao'
+  await assert.rejects(mediaPool(payload).query(rewrite), { code: '42501' })
+  const owner = await connectFixture(payload, 'DATABASE_MIGRATION_URL')
+  try {
+    await assert.rejects(owner.query(rewrite), /somente para acréscimo/)
+  } finally {
+    await owner.end()
+  }
 })
 
 test('Conta Regional de unidade desativada perde login, acesso de conteúdo e publicação pendente', async () => {

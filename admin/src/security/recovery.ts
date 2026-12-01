@@ -84,8 +84,7 @@ export async function backup(payload: Payload) {
     await client.query('BEGIN')
     await assertOperational(client)
     // A leitura do pg_dump é compatível com SHARE. Escritores e novos workers aguardam.
-    await client.query(`LOCK TABLE users, users_sessions, regionais, membros, agenda, _agenda_v, eventos, diretoria,
-      midias, publicacoes, poc_audit, poc_security_intents, poc_security_effects IN SHARE MODE NOWAIT`)
+    await client.query('SELECT public.poc_lock_backup()')
     const { rows: [busy] } = await client.query(`SELECT
       EXISTS (SELECT 1 FROM publicacoes WHERE estado = 'processando' OR etag_em_ativacao IS NOT NULL) OR
       EXISTS (SELECT 1 FROM poc_security_intents WHERE estado = 'pendente') OR
@@ -96,7 +95,7 @@ export async function backup(payload: Payload) {
     const createdAt = new Date().toISOString()
     const dumpStart = performance.now()
     await run('pg_dump', ['-w', '--format=custom', '--compress=6', '--no-owner', '--no-acl',
-      '--exclude-table-data=public.users_sessions', '--exclude-table-data=public.poc_recovery_guard', '--file', archive])
+      '--exclude-schema=ospapas_private', '--exclude-table-data=public.users_sessions', '--exclude-table-data=public.poc_recovery_guard', '--file', archive])
     const dumpMs = Math.round(performance.now() - dumpStart)
     if ((await stat(archive)).size > maximumObject) throw new Error('Arquivo do banco excede o limite do ensaio.')
     const bytes = await readFile(archive)

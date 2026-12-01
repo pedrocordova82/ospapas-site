@@ -7,6 +7,7 @@ import { jsonBytes, type Environment } from '../publication/contract.ts'
 import { publicationEnvironment, ReleaseStore } from '../publication/store.ts'
 import { assertLatestEvidence, settleEvidence } from '../publication/evidence.ts'
 import { assertOperational, session, type DatabaseClient } from './database.ts'
+import { securityProof } from './database-proof.ts'
 import { RecoveryStorage } from './recovery-storage.ts'
 
 type Target = { entidade: 'users' | 'regionais' | 'membros' | 'midias'; registro: number }
@@ -51,11 +52,11 @@ export async function checkSecurity(req: PayloadRequest) {
 }
 
 async function register(client: DatabaseClient, intent: Intent) {
-  const result = await client.query(`INSERT INTO poc_security_intents (id, saida, ambiente, entidade, registro)
-    VALUES ($1, $2, $3, $4, $5) ON CONFLICT DO NOTHING`, [
-    intent.id, intent.saida, intent.ambiente, intent.entidade, intent.registro,
-  ])
-  if (!result.rowCount) throw new APIError('Outra mudança de segurança está em andamento.', 409)
+  const { rows: [result] } = await client.query<{ accepted: boolean }>(
+    'SELECT public.poc_security_apply($1, $2) AS accepted',
+    securityProof(['register', intent.id, intent.saida, intent.ambiente, intent.entidade, intent.registro]),
+  )
+  if (!result?.accepted) throw new APIError('Outra mudança de segurança está em andamento.', 409)
 }
 
 async function findBarrier(store: ReleaseStore, intent: Intent, confirmOwner: () => Promise<void>) {
@@ -80,16 +81,25 @@ async function findBarrier(store: ReleaseStore, intent: Intent, confirmOwner: ()
   throw pending()
 }
 
+async function witness(client: DatabaseClient, intent: Intent, xid: string) {
+  // A observação foi confirmada em outra conexão após o snapshot da mutação.
+  const { rows: [row] } = await client.query<{ witness: string | null }>(
+    'SELECT public.poc_security_witness($1, $2) AS witness', securityProof(['witness', intent.id, xid]),
+  )
+  if (!row?.witness) throw pending()
+  return securityProof(['arm', intent.id, xid, intent.entidade, intent.registro, row.witness])
+}
+
 async function stage(transaction: Transaction, payload: Payload, intent: Intent, entry: Registered) {
   await transaction.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${intent.id}, 75021))`)
   await register(mediaPool(payload), intent)
   await establish(payload, intent, entry, async () => {
     await transaction.execute(sql`SELECT 1`)
   })
-  await transaction.execute(sql`
-    INSERT INTO poc_security_effects (id, entidade, registro, xid)
-      VALUES (${intent.id}, ${intent.entidade}, ${intent.registro}, pg_current_xact_id())
-  `)
+  const { rows: [current] } = await transaction.execute(sql`SELECT pg_current_xact_id()::text AS xid`)
+  const [message, signature] = await witness(mediaPool(payload), intent, String(current.xid))
+  const { rows: [result] } = await transaction.execute(sql`SELECT public.poc_security_apply(${message}, ${signature}) AS accepted`)
+  if (!result?.accepted) throw pending()
   await transaction.execute(sql`SELECT set_config('poc.security_id', ${intent.id}, true)`)
 }
 
@@ -120,8 +130,12 @@ async function establish(payload: Payload, intent: Intent, entry: Registered, en
   } finally {
     vault.close()
   }
-  await pool.query(`UPDATE poc_security_intents SET linhagem = $2, revisao = $3, release_observada = $4
-    WHERE id = $1 AND estado = 'pendente'`, [intent.id, fenced.value.linhagem, fenced.value.revisao, observed?.id ?? null])
+  if (!fenced.value.linhagem || fenced.value.revisao === undefined) throw pending()
+  const { rows: [result] } = await pool.query<{ accepted: boolean }>(
+    'SELECT public.poc_security_apply($1, $2) AS accepted',
+    securityProof(['observe', intent.id, fenced.value.linhagem, fenced.value.revisao, observed?.id ?? null]),
+  )
+  if (!result?.accepted) throw pending()
   await ensureTransaction()
   entry.armed = true
 }
@@ -151,8 +165,11 @@ export async function coordinateSQL(client: DatabaseClient, payload: Payload, ta
   await register(mediaPool(payload), intent)
   try {
     await establish(payload, intent, entry, async () => { await client.query('SELECT 1') })
-    await client.query(`INSERT INTO poc_security_effects (id, entidade, registro, xid)
-      VALUES ($1, $2, $3, pg_current_xact_id())`, [intent.id, intent.entidade, intent.registro])
+    const { rows: [current] } = await client.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
+    const { rows: [result] } = await client.query<{ accepted: boolean }>(
+      'SELECT public.poc_security_apply($1, $2) AS accepted', await witness(mediaPool(payload), intent, current.xid),
+    )
+    if (!result?.accepted) throw pending()
     await client.query("SELECT set_config('poc.security_id', $1, true)", [intent.id])
   } catch {
     throw pending()
@@ -170,9 +187,7 @@ export async function reconcileSecurity(payload: Payload, id: string, outcome: '
     )
     if (!lock.acquired) throw pending()
     const { rows: [intent] } = await client.query<Intent & { estado: string; aplicado: boolean; linhagem: string | null }>(`
-      SELECT i.*, coalesce(e.aplicado, false) AS aplicado
-      FROM poc_security_intents i LEFT JOIN poc_security_effects e ON e.id = i.id
-      WHERE i.id = $1 AND i.ambiente = $2 FOR UPDATE OF i
+      SELECT * FROM public.poc_security_lock_intent($1, $2)
     `, [id, publicationEnvironment()])
     if (!intent) throw new APIError('Intenção de segurança inexistente.', 404)
     if (intent.estado !== 'pendente') {
@@ -202,7 +217,10 @@ export async function reconcileSecurity(payload: Payload, id: string, outcome: '
     const released = await store.manifest()
     if (released?.value.geracao !== intent.saida || released.value.bloqueio) throw pending()
     const state = intent.aplicado ? 'concluida' : 'abortada'
-    await client.query('UPDATE poc_security_intents SET estado = $2 WHERE id = $1', [id, state])
+    const { rows: [result] } = await client.query<{ accepted: boolean }>(
+      'SELECT public.poc_security_apply($1, $2) AS accepted', securityProof(['finish', id, state]),
+    )
+    if (!result?.accepted) throw pending()
     await client.query('COMMIT')
     return state
   } catch (error) {

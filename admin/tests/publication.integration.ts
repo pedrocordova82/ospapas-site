@@ -1,3 +1,4 @@
+import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
@@ -535,7 +536,7 @@ test('A ativação aguarda uma mudança concorrente na conta e valida a versão 
   const active = await metadata()
   const job = await enqueue(publication(selected('membros', member)), author.session)
   const pool = mediaPool(payload)
-  const editor = await pool.connect()
+  const editor = await connectFixture(payload)
   const prepared = Promise.withResolvers<void>()
   let worker: ReturnType<typeof publishOnce> | undefined
   try {
@@ -563,7 +564,7 @@ test('A ativação aguarda uma mudança concorrente na conta e valida a versão 
     assert.equal((await worker)?.status, 'falhou')
   } finally {
     await editor.query('ROLLBACK')
-    editor.release()
+    await editor.end()
     await worker
   }
   assert.equal((await storedJob(job)).erro, 'autorizacao_revogada')
