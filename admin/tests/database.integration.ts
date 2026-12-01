@@ -1,5 +1,6 @@
 import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
+import { randomUUID } from 'node:crypto'
 import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -9,6 +10,8 @@ import { getPayload, type Payload } from 'payload'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import { mediaPool } from '../src/media/model.ts'
 import { migrationNames } from '../src/migrations/manifest.ts'
+import { securityProof } from '../src/security/database-proof.ts'
+import { fixtureDatabase } from './fixture-db.ts'
 import { postgres, query } from '../src/security/recovery-db.ts'
 
 const exec = promisify(execFile)
@@ -146,7 +149,7 @@ test('falha de migração reverte o lote em curso e permite retomar as versões 
   await assert.rejects(startup(runtime), /estruturas e migrações exigidas/)
   await query(run, 'DROP EXTENSION pgcrypto; DROP SCHEMA fixture_failure')
   await migrate(runtime, migrator)
-  assert.equal(await query(run, "SELECT count(*) FROM payload_migrations"), '3')
+  assert.equal(await query(run, "SELECT count(*) FROM payload_migrations"), String(migrationNames.length))
   await startup(runtime)
 })
 
@@ -170,5 +173,116 @@ test('base sem histórico preserva dados da PoC e destino ambíguo é recusado',
   await assert.rejects(migrate(source, migrator), /mesmo banco descartável/)
   for (const ADMIN_ENV of ['hml', 'prd']) {
     await assert.rejects(migrate(source, owner, { ADMIN_ENV }), /somente em ADMIN_ENV=dev/)
+  }
+})
+
+test('startup verifica concessões diretas, papéis acessíveis e ownership', async () => {
+  const admin = await fixtureDatabase('POC_DATABASE_ADMIN_URL')
+  const run = await postgres(admin, await mkdtemp(join(dir, 'roles-')))
+  const identifier = (value: string) => '"' + decodeURIComponent(value).replaceAll('"', '""') + '"'
+  const login = identifier(source.username)
+  const migrator = identifier(owner.username)
+  const databaseName = identifier(source.pathname.slice(1))
+  await query(run, 'CREATE ROLE fixture_intermediario; CREATE ROLE fixture_admin CREATEDB; CREATE SCHEMA fixture_schema')
+  try {
+    await query(run, 'GRANT fixture_admin TO fixture_intermediario')
+    const cases = [
+      [`GRANT CREATE ON DATABASE ${databaseName} TO ${login}`, `REVOKE CREATE ON DATABASE ${databaseName} FROM ${login}`],
+      [`GRANT CREATE ON SCHEMA fixture_schema TO ${login}`, `REVOKE CREATE ON SCHEMA fixture_schema FROM ${login}`],
+      [`GRANT fixture_intermediario TO ${login} WITH INHERIT FALSE, SET TRUE`, `REVOKE fixture_intermediario FROM ${login}`],
+      [`GRANT pg_write_all_data TO ${login}`, `REVOKE pg_write_all_data FROM ${login}`],
+      [`GRANT ${migrator} TO ${login} WITH INHERIT FALSE, SET TRUE`, `REVOKE ${migrator} FROM ${login}`],
+      [`GRANT fixture_intermediario TO ${login} WITH ADMIN TRUE, INHERIT FALSE, SET FALSE`, `REVOKE fixture_intermediario FROM ${login}`],
+      [`ALTER TABLE public.poc_security_effects OWNER TO ${login}`, `ALTER TABLE public.poc_security_effects OWNER TO ${migrator}`],
+    ]
+    for (const [grant, remove] of cases) {
+      await query(run, grant)
+      try {
+        await assert.rejects(startup(source), /papel de runtime com privilégios restritos/, grant)
+      } finally {
+        await query(run, remove)
+      }
+    }
+    await startup(source)
+  } finally {
+    await query(run, 'DROP SCHEMA fixture_schema; DROP ROLE fixture_intermediario; DROP ROLE fixture_admin')
+  }
+})
+
+test('histórico completo não mascara coluna, índice ou função incompatíveis', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'structure-')))
+  const cases = [
+    ['ALTER TABLE poc_audit RENAME COLUMN resultado TO resultado_fixture',
+      'ALTER TABLE poc_audit RENAME COLUMN resultado_fixture TO resultado'],
+    ['DROP INDEX poc_security_pending; CREATE UNIQUE INDEX poc_security_pending ON poc_security_intents (ambiente) WHERE estado = \'abortada\'',
+      'DROP INDEX poc_security_pending; CREATE UNIQUE INDEX poc_security_pending ON poc_security_intents (ambiente) WHERE estado = \'pendente\''],
+    ['ALTER FUNCTION poc_security_witness(text,text) SECURITY INVOKER',
+      'ALTER FUNCTION poc_security_witness(text,text) SECURITY DEFINER'],
+    ['ALTER TABLE midias ENABLE REPLICA TRIGGER poc_security_barrier',
+      'ALTER TABLE midias ENABLE TRIGGER poc_security_barrier'],
+  ]
+  for (const [alter, restore] of cases) {
+    await query(run, alter)
+    try {
+      await assert.rejects(startup(source), /estruturas e migrações exigidas/)
+      assert.equal(await query(run, 'SELECT count(*) FROM payload_migrations'), String(migrationNames.length))
+    } finally {
+      await query(run, restore)
+    }
+  }
+  await startup(source)
+})
+
+test('provas e testemunhos são vinculados à intenção observada, alvo e transação', async () => {
+  const pool = mediaPool(payload)
+  const operation = randomUUID()
+  const target = 1
+  const register = securityProof(['register', operation, randomUUID(), 'dev', 'regionais', target])
+  const apply = async (proof: string[], client: Pick<typeof pool, 'query'> = pool) => {
+    const { rows: [row] } = await client.query<{ accepted: boolean }>(
+      'SELECT public.poc_security_apply($1,$2) AS accepted', proof,
+    )
+    return row.accepted
+  }
+  await assert.rejects(apply([register[0], '0'.repeat(64)]), { code: '42501' })
+  await assert.rejects(apply([register[0].replace(operation, randomUUID()), register[1]]), { code: '42501' })
+  assert.equal(await apply(register), true)
+  assert.equal(await apply(register), false)
+  const tx = await pool.connect()
+  try {
+    await tx.query('BEGIN ISOLATION LEVEL SERIALIZABLE')
+    const { rows: [{ xid }] } = await tx.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
+    const getWitness = async (id: string) => {
+      const { rows: [row] } = await pool.query<{ witness: string | null }>(
+        'SELECT public.poc_security_witness($1,$2) AS witness', securityProof(['witness', id, xid]),
+      )
+      return row.witness
+    }
+    assert.equal(await getWitness(operation), null)
+    assert.equal(await apply(securityProof(['finish', operation, 'concluida'])), false)
+    const observe = securityProof(['observe', operation, randomUUID(), 1, null])
+    assert.equal(await apply(observe), true)
+    assert.equal(await apply(observe), false)
+    assert.equal(await getWitness(randomUUID()), null)
+    const witness = await getWitness(operation)
+    assert.ok(witness)
+    for (const [id, entity, record] of [
+      [randomUUID(), 'regionais', target], [operation, 'midias', target], [operation, 'regionais', target + 1],
+    ] as const) {
+      assert.equal(await apply(securityProof(['arm', id, xid, entity, record, witness]), tx), false)
+    }
+    const arm = securityProof(['arm', operation, xid, 'regionais', target, witness])
+    assert.equal(await apply(arm), false)
+    assert.equal(await apply(securityProof(['arm', operation, xid, 'regionais', target, '0'.repeat(64)]), tx), false)
+    assert.equal((await tx.query('SELECT id FROM poc_security_effects WHERE id = $1', [operation])).rowCount, 0)
+    assert.equal(await apply(arm, tx), true)
+    assert.equal(await apply(arm, tx), false)
+    await tx.query('ROLLBACK')
+    assert.equal(await apply(securityProof(['finish', operation, 'abortada'])), true)
+    assert.equal(await getWitness(operation), null)
+    assert.equal(await apply(securityProof(['finish', operation, 'concluida'])), false)
+  } finally {
+    await tx.query('ROLLBACK')
+    tx.release()
   }
 })

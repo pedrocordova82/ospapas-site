@@ -4,7 +4,8 @@ type Proof =
   | ['init', string]
   | ['register', string, string, string, string, number]
   | ['observe', string, string, number, string | null]
-  | ['arm', string, string, string, number]
+  | ['witness', string, string]
+  | ['arm', string, string, string, number, string]
   | ['finish', string, 'concluida' | 'abortada']
 
 export function coordinationKey() {

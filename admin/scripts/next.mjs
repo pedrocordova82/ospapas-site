@@ -10,7 +10,7 @@ if (nextEnvFiles.some(file => existsSync(new URL(file, root)))) {
   throw new Error('Remova os arquivos .env carregados pelo Next.js. Use .env.poc em DEV ou variáveis do processo.')
 }
 
-const databaseToolCredentials = ['DATABASE_MIGRATION_URL', 'POC_FIXTURE_DATABASE_URL', 'POC_RECOVERY_DATABASE_URL',
+const databaseToolCredentials = ['DATABASE_MIGRATION_URL', 'POC_DATABASE_ADMIN_URL', 'POC_FIXTURE_DATABASE_URL', 'POC_RECOVERY_DATABASE_URL',
   'POC_RECOVERY_INVALID_TEST_URL', 'POC_RECOVERY_JOURNAL_TEST_URL']
 for (const name of databaseToolCredentials) delete process.env[name]
 

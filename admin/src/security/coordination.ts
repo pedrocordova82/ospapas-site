@@ -81,6 +81,15 @@ async function findBarrier(store: ReleaseStore, intent: Intent, confirmOwner: ()
   throw pending()
 }
 
+async function witness(client: DatabaseClient, intent: Intent, xid: string) {
+  // A observação foi confirmada em outra conexão após o snapshot da mutação.
+  const { rows: [row] } = await client.query<{ witness: string | null }>(
+    'SELECT public.poc_security_witness($1, $2) AS witness', securityProof(['witness', intent.id, xid]),
+  )
+  if (!row?.witness) throw pending()
+  return securityProof(['arm', intent.id, xid, intent.entidade, intent.registro, row.witness])
+}
+
 async function stage(transaction: Transaction, payload: Payload, intent: Intent, entry: Registered) {
   await transaction.execute(sql`SELECT pg_advisory_xact_lock(hashtextextended(${intent.id}, 75021))`)
   await register(mediaPool(payload), intent)
@@ -88,7 +97,7 @@ async function stage(transaction: Transaction, payload: Payload, intent: Intent,
     await transaction.execute(sql`SELECT 1`)
   })
   const { rows: [current] } = await transaction.execute(sql`SELECT pg_current_xact_id()::text AS xid`)
-  const [message, signature] = securityProof(['arm', intent.id, String(current.xid), intent.entidade, intent.registro])
+  const [message, signature] = await witness(mediaPool(payload), intent, String(current.xid))
   const { rows: [result] } = await transaction.execute(sql`SELECT public.poc_security_apply(${message}, ${signature}) AS accepted`)
   if (!result?.accepted) throw pending()
   await transaction.execute(sql`SELECT set_config('poc.security_id', ${intent.id}, true)`)
@@ -158,7 +167,7 @@ export async function coordinateSQL(client: DatabaseClient, payload: Payload, ta
     await establish(payload, intent, entry, async () => { await client.query('SELECT 1') })
     const { rows: [current] } = await client.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
     const { rows: [result] } = await client.query<{ accepted: boolean }>(
-      'SELECT public.poc_security_apply($1, $2) AS accepted', securityProof(['arm', intent.id, current.xid, intent.entidade, intent.registro]),
+      'SELECT public.poc_security_apply($1, $2) AS accepted', await witness(mediaPool(payload), intent, current.xid),
     )
     if (!result?.accepted) throw pending()
     await client.query("SELECT set_config('poc.security_id', $1, true)", [intent.id])
