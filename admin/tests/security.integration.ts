@@ -1,3 +1,4 @@
+import { seedLegacyPeople } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
@@ -18,7 +19,7 @@ import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
 import { closeStorage, storage } from '../src/media/storage.ts'
 import { workOnce } from '../src/media/worker.ts'
-import { hash, jsonBytes } from '../src/publication/contract.ts'
+import { fileKey, hash, jsonBytes } from '../src/publication/contract.ts'
 import { stableID } from '../src/publication/projection.ts'
 import { ReleaseStore } from '../src/publication/store.ts'
 import { publishOnce } from '../src/publication/worker.ts'
@@ -28,7 +29,10 @@ import { RecoveryStorage } from '../src/security/recovery-storage.ts'
 
 type Doc = { id: number; updatedAt: string; [key: string]: unknown }
 type Job = { id: number; release: string }
-type Audit = { entidade: string; operacao: string; regional: number | null; operador: number | null; resultado: string }
+type Audit = {
+  entidade: string; operacao: string; regional: number | null; operador: number | null; resultado: string
+  registro: string; correlacao: string; anterior: Record<string, unknown> | null; novo: Record<string, unknown> | null
+}
 const store = new ReleaseStore('dev')
 const exec = promisify(execFile)
 const password = randomBytes(24).toString('hex')
@@ -48,6 +52,8 @@ let author: Doc
 let unit: Doc
 let otherUnit: Doc
 let member: Doc
+let director: Doc
+let legacyPeople: Awaited<ReturnType<typeof seedLegacyPeople>>
 let event: Doc
 let cover: { id: number; uuid: string }
 let agenda: Doc
@@ -177,6 +183,9 @@ before(async () => {
   regional = await login(String(author.email))
   other = await login('regional-beta@example.invalid')
   member = await write('membros', regional, { patente: 2, ordem: 0, titulo: 'Nome pessoal fictício da auditoria' })
+  director = await write('diretoria', general, {
+    nomePublico: 'Nome nacional inicial', cargo: 'Diretora fictícia', ordem: 2, altNoUso: 'Retrato nacional anterior',
+  })
   agenda = await write('agenda', regional, { titulo: 'Agenda segura', _status: 'published' })
   await write(`agenda/${agenda.id}?draft=true`, regional, { titulo: 'Revisão de agenda privada', _status: 'draft' }, 'PATCH')
   const bytes = await sharp({ create: { width: 40, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()
@@ -202,6 +211,7 @@ before(async () => {
   await run()
   await submit(regional, 'publicar', { registros: [selection('eventos', event), selection('agenda', agenda)] })
   await run()
+  legacyPeople = await seedLegacyPeople(payload, store, { member: member.id, unit: unit.id, directors: [director.id] })
 })
 
 after(async () => {
@@ -222,7 +232,7 @@ test('Auditoria registra autoria, aprovação e publicação com leitura restrit
   const forOther = (await json<{ eventos: Audit[] }>(api('auditoria', other), 200)).eventos
   assert.ok(forOther.every(log => log.regional === otherUnit.id))
   const exported = JSON.stringify(forGeneral)
-  assert.doesNotMatch(exported, /example\.invalid|Nome pessoal fictício|Imagem azul|senha|password|token|digest|otimizado/i)
+  assert.doesNotMatch(exported, /example\.invalid|Imagem azul|senha|password|token|digest|otimizado/i)
   assert.ok([404, 405].includes((await api('auditoria', general, 'DELETE')).status))
   const rewrite = 'UPDATE poc_audit SET operacao = operacao'
   await assert.rejects(mediaPool(payload).query(rewrite), { code: '42501' })
@@ -232,6 +242,43 @@ test('Auditoria registra autoria, aprovação e publicação com leitura restrit
   } finally {
     await owner.end()
   }
+})
+
+test('auditoria de pessoas registra alterações isoladas de nome e alt no escopo correto', async () => {
+  const memberPath = `membros/${member.id}`
+  const directorPath = `diretoria/${director.id}`
+  await write(memberPath, regional, { altNoUso: 'Retrato regional anterior' }, 'PATCH')
+  await write(memberPath, regional, { titulo: 'Nome regional revisado' }, 'PATCH')
+  await write(memberPath, regional, { altNoUso: 'Retrato regional revisado' }, 'PATCH')
+  await write(directorPath, general, { nomePublico: 'Nome nacional revisado' }, 'PATCH')
+  await write(directorPath, general, { altNoUso: 'Retrato nacional revisado' }, 'PATCH')
+
+  const operator = (await json<{ user: Doc }>(api('users/me', general), 200)).user.id
+  const regionalAudit = (await json<{ eventos: Audit[] }>(api('auditoria', regional), 200)).eventos
+  const generalAudit = (await json<{ eventos: Audit[] }>(api('auditoria', general), 200)).eventos
+  const assertChange = (entries: Audit[], entity: string, id: number, field: string, before: string, after: string,
+    authorId: number, scope: number | null) => {
+    const update = entries.find(row => row.entidade === entity && row.registro === String(id) &&
+      row.operacao === 'update' && row.anterior?.[field] === before && row.novo?.[field] === after)
+    assert.ok(update, `Auditoria de ${entity}.${field}`)
+    assert.equal(update.operador, authorId)
+    assert.equal(update.regional, scope)
+    assert.equal(update.resultado, 'sucesso')
+    assert.match(update.correlacao, /^[\da-f-]{36}$/)
+    assert.deepEqual(Object.keys(update.novo!).filter(key => update.novo![key] !== update.anterior![key]), [field])
+    return update.correlacao
+  }
+  const ids = [
+    assertChange(regionalAudit, 'membros', member.id, 'titulo', 'Nome pessoal fictício da auditoria', 'Nome regional revisado', author.id, unit.id),
+    assertChange(regionalAudit, 'membros', member.id, 'alt_no_uso', 'Retrato regional anterior', 'Retrato regional revisado', author.id, unit.id),
+    assertChange(generalAudit, 'diretoria', director.id, 'nome_publico', 'Nome nacional inicial', 'Nome nacional revisado', operator, null),
+    assertChange(generalAudit, 'diretoria', director.id, 'alt_no_uso', 'Retrato nacional anterior', 'Retrato nacional revisado', operator, null),
+  ]
+  assert.equal(new Set(ids).size, 4)
+  assert.ok(regionalAudit.every(row => row.entidade !== 'diretoria'))
+  const archivedBoard = await (await expect(await fetch(publicBase + '/' + fileKey(legacyPeople.release, 'diretoria')), 200)).json()
+  assert.equal(archivedBoard.dados[0].nome, 'Diretoria legada 1')
+  assert.equal(archivedBoard.dados[0].capa.arquivo, legacyPeople.asset)
 })
 
 test('Conta Regional de unidade desativada perde login, acesso de conteúdo e publicação pendente', async () => {
@@ -489,8 +536,10 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   const eventRelease = await (await expect(await fetch(publicBase + '/releases/' + archivedRelease + '/eventos.json'), 200)).json()
   const assetKey: string = eventRelease.dados[0].capa.arquivo
   await submit(general, 'revogar', { alvo: publicId })
-  const revocation = await submit(general, 'revogar', { alvo: assetKey })
+  await submit(general, 'revogar', { alvo: assetKey })
+  const revocation = await submit(general, 'revogar', { alvo: legacyPeople.asset })
   // O pedido pendente precede a revogação local. A cópia restaurada deve mantê-lo em quarentena.
+  await run()
   await run()
   await run()
   await run()
@@ -499,6 +548,8 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   assert.equal(active.ativa.id, revocation.release)
   assert.ok(active.revogados.includes(publicId))
   assert.ok(active.revogados.includes(assetKey))
+  assert.ok(active.revogados.includes(legacyPeople.asset))
+  await expect(await fetch(publicBase + '/' + legacyPeople.asset), 404)
   assert.notEqual(active.ativa.id, archivedRelease)
   await stop(server)
   const [result, live] = await Promise.all([
@@ -507,7 +558,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   ])
   assert.deepEqual(live, active)
   assert.deepEqual(await publicManifest(), active)
-  assert.equal(result.revocationsAfterBackup, 2)
+  assert.equal(result.revocationsAfterBackup, 3)
   assert.equal(result.promotion, 'revisao_obrigatoria')
   const dir = await mkdtemp(join(tmpdir(), 'ospapas-rec-check-'))
   const vault = new RecoveryStorage('dev')
@@ -533,12 +584,18 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     assert.equal(await query(runSQL, `SELECT ativo FROM users WHERE id = ${author.id}`), 't')
     const recoveredDenials: string[] = JSON.parse(await query(runSQL,
       "SELECT json_agg(alvo ORDER BY alvo) FROM poc_recovery_revocations"))
-    assert.deepEqual(recoveredDenials, [publicId, assetKey, 'b'.repeat(64)].sort())
+    assert.deepEqual(recoveredDenials, [publicId, assetKey, legacyPeople.asset, 'b'.repeat(64)].sort())
     const archived = await vault.client.send(new GetObjectCommand({ Bucket: result.quarantine, Key: 'releases/manifest.json' }))
     const pointer = JSON.parse(await archived.Body!.transformToString())
     assert.equal(pointer.ativa.id, archivedRelease)
     assert.ok(pointer.revogados.includes('b'.repeat(64)))
     assert.ok(!pointer.revogados.includes(publicId))
+    const board = await vault.client.send(new GetObjectCommand({
+      Bucket: result.quarantine, Key: 'releases/' + fileKey(archivedRelease, 'diretoria'),
+    }))
+    const boardRows = JSON.parse(await board.Body!.transformToString()).dados
+    assert.equal(boardRows[0].id, legacyPeople.publicDirectors[0])
+    assert.equal(boardRows[0].capa.arquivo, legacyPeople.asset)
     const originalKey = await query(runSQL, "SELECT origem FROM midias WHERE tipo = 'video'")
     const originalDigest = await query(runSQL, "SELECT digest FROM midias WHERE tipo = 'video'")
     const original = await vault.client.send(new GetObjectCommand({ Bucket: result.quarantine, Key: 'privado/' + originalKey }))

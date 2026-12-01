@@ -1,3 +1,4 @@
+import { seedLegacyPeople } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
@@ -18,7 +19,7 @@ import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
 import { closeStorage, fetchObject, storage, storeFile } from '../src/media/storage.ts'
 import { workOnce } from '../src/media/worker.ts'
-import { emptySnapshot, fileKey, hash, jsonBytes, sections, type Release, type Environment, type Section } from '../src/publication/contract.ts'
+import { fileKey, hash, jsonBytes, type Environment, type Section } from '../src/publication/contract.ts'
 import { loadPublication } from '../src/publication/consumer.ts'
 import { stableID } from '../src/publication/projection.ts'
 import { ReleaseStore } from '../src/publication/store.ts'
@@ -721,7 +722,6 @@ test('fotografias, alt e autonomia são validados antes do bloqueio de publicaç
   await write(`membros/${person.id}`, df, { fotoMidia: regionalPhoto.id }, true)
   await fieldError(selected('membros', person), df, /fotografia aprovada/i)
   await expect(await api(`midias/${regionalPhoto.uuid}/publicar`, df, 'POST', { alt: 'Imagem rosa' }), 200)
-  await expect(await api(`midias/${nationalPhoto.uuid}/publicar`, geral, 'POST', { alt: 'Imagem dourada' }), 200)
   await write(`membros/${person.id}`, df, { altNoUso: '---' }, true)
   await fieldError(selected('membros', person), df, /contextual descritivo/i)
   await write(`membros/${person.id}`, df, { altNoUso: 'Retrato no fundo rosa' }, true)
@@ -732,7 +732,22 @@ test('fotografias, alt e autonomia são validados antes do bloqueio de publicaç
   }), 403)
   const independent = await write('diretoria', geral, { reaproveitarMembro: person.id, ordem: 0 })
   await fieldError(selected('diretoria', independent), geral, /fotografia aprovada/i)
-  await write(`diretoria/${independent.id}`, geral, { capaMidia: nationalPhoto.id }, true)
+  const reserved = await json<Asset>(await api('midias/reserva', geral, 'POST', {
+    arquivo: 'foto-nacional-pendente.png', tipo: 'imagem', tamanho: 256,
+  }), 201)
+  const directorPath = `diretoria/${independent.id}`
+  await expect(await api(directorPath, geral, 'PATCH', { capaMidia: reserved.id }), 403)
+  await expect(await api(directorPath, df, 'PATCH', { capaMidia: nationalPhoto.id }), 403)
+  const savedDraft = await write(directorPath, geral, { capaMidia: nationalPhoto.id }, true)
+  assert.equal(savedDraft.capaMidia, nationalPhoto.id)
+  assert.equal(savedDraft.altNoUso, null)
+  await fieldError(selected('diretoria', independent), geral, /fotografia aprovada/i)
+  await expect(await api(`midias/${nationalPhoto.uuid}/publicar`, geral, 'POST', { alt: '---' }), 400)
+  await fieldError(selected('diretoria', independent), geral, /fotografia aprovada/i)
+  await expect(await api(`midias/${nationalPhoto.uuid}/publicar`, geral, 'POST', { alt: 'Imagem dourada' }), 200)
+  await write(directorPath, geral, { altNoUso: '---' }, true)
+  await fieldError(selected('diretoria', independent), geral, /contextual descritivo/i)
+  await write(directorPath, geral, { altNoUso: 'Retrato com fundo dourado' }, true)
   await fieldError(selected('diretoria', independent), geral, /contrato público v1/i)
   await write(`membros/${person.id}`, geral, { regional: rjUnit.id, fotoMidia: null, titulo: 'Pessoa transferida', ativo: false }, true)
   await expect(await api(`midias/${regionalPhoto.uuid}/arquivo/otimizado`, rj), 404)
@@ -781,34 +796,54 @@ test('worker recusa trabalho v1 legado ainda pendente para membro ativo', async 
   await assertReleasePreserved(previous)
 })
 
-test('leitor v1 preserva projeções legadas de membros e Diretoria', async () => {
-  const archive = new Map<string, Buffer>()
-  const id = randomUUID()
-  const at = '2026-01-01T00:00:00Z'
-  const snapshot = emptySnapshot()
-  const unit = 'a'.repeat(64)
-  snapshot.sedes.push({
-    id: unit, regional: null, nome: 'Unidade antiga', slug: 'unidade-antiga', tipo: 'regional',
-    cidade: '', estado: '', sobre: '', whatsapp: '', instagram: '', endereco: '', localizacao: '', ordem: 0,
+test('releases v1 de pessoas preservam leitura, retirada, restauração autorizada e revogação', async () => {
+  const member = await write('membros', df, { titulo: 'Pessoa para retirada', patente: 2, ordem: 0 })
+  const board = await write('diretoria', geral, { nomePublico: 'Diretora para retirada', cargo: 'Diretora', ordem: 1 })
+  const legacy = await seedLegacyPeople(payload, currentStore, {
+    member: member.id, unit: dfUnit.id, directors: [director.id, board.id],
   })
-  snapshot.membros.push({ id: 'b'.repeat(64), regional: unit, nome: 'Membro legado', patente: 'Cardeal' })
-  snapshot.diretoria.push({ id: 'c'.repeat(64), regional: null, nome: 'Diretora legada' })
-  const files = Object.fromEntries(sections.map(section => {
-    const data = jsonBytes({ versao: 1, release: id, dados: snapshot[section] })
-    archive.set(fileKey(id, section), data)
-    return [section, { checksum: hash(data), tamanho: data.length }]
-  })) as Release['arquivos']
-  const release: Release = { id, versao: 1, ambiente: 'dev', sequencia: 1, solicitadoEm: at, arquivos: files, midias: [] }
-  const manifest = { versao: 1, ambiente: 'dev', ativa: { id, sequencia: 1, checksum: hash(jsonBytes(release)) },
-    anteriores: [], revogados: [], ativadaEm: at }
-  archive.set('manifest.json', jsonBytes(manifest))
-  archive.set(fileKey(id, 'manifest'), jsonBytes(release))
-  const loaded = await loadPublication(async key => {
-    const bytes = archive.get(key)
-    assert.ok(bytes, key)
-    return bytes
-  }, 'dev')
-  assert.deepEqual(loaded.snapshot, snapshot)
+  const previous = await load()
+  assert.equal(previous.release, legacy.release)
+  assert.ok(previous.snapshot.membros.some(row => row.id === legacy.publicMember))
+  assert.deepEqual(previous.snapshot.diretoria.map(row => row.capa?.arquivo), [legacy.asset, legacy.asset])
+  const portrait = await publicBytes(legacy.asset)
+  assert.equal(hash(portrait), legacy.asset.split('/')[1].split('.')[0])
+
+  await write(`membros/${member.id}`, df, { ativo: false }, true)
+  await write(`diretoria/${board.id}`, geral, { ativo: false }, true)
+  const withdrawMember = publication(selected('membros', member))
+  const withdrawBoard = publication(selected('diretoria', board))
+  await expect(await request(withdrawMember, rj), 403)
+  await expect(await request(withdrawBoard, df), 403)
+  await enqueue(withdrawMember, df)
+  await run()
+  const afterMember = (await load()).snapshot
+  assert.deepEqual(afterMember.membros, [])
+  assert.deepEqual(afterMember.diretoria, previous.snapshot.diretoria)
+  await enqueue(withdrawBoard, geral)
+  await run()
+  assert.deepEqual((await load()).snapshot.diretoria.map(row => row.id), [legacy.publicDirectors[0]])
+
+  const restore = { ambiente: 'dev', acao: 'restaurar', release: legacy.release }
+  await expect(await request(restore, df), 403)
+  const restored = await enqueue(restore)
+  await run()
+  assert.deepEqual(await load(), { ...previous, release: restored.release })
+
+  await enqueue({ ambiente: 'dev', acao: 'revogar', alvo: legacy.publicMember })
+  await run()
+  assert.deepEqual((await load()).snapshot.membros, [])
+  assert.deepEqual((await load()).snapshot.diretoria, previous.snapshot.diretoria)
+  await enqueue({ ambiente: 'dev', acao: 'revogar', alvo: legacy.asset })
+  await run()
+  assert.deepEqual((await load()).snapshot.diretoria, [])
+  await expect(await fetch(demo + '/' + legacy.asset), 404)
+  await expect(await fetch(demo + '/' + fileKey(restored.release, 'diretoria')), 404)
+  const safe = await metadata()
+  const rejected = await enqueue(restore)
+  await run('falhou')
+  assert.equal((await storedJob(rejected)).erro, 'restauracao_indisponivel')
+  await assertReleasePreserved(safe)
 })
 
 test('Consumidor independente mantém leitura durante queda administrativa e rejeita manifestos inválidos', async () => {

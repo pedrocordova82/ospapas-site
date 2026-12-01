@@ -220,6 +220,10 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
       'ALTER FUNCTION poc_security_witness(text,text) SECURITY DEFINER'],
     ['ALTER TABLE midias ENABLE REPLICA TRIGGER poc_security_barrier',
       'ALTER TABLE midias ENABLE TRIGGER poc_security_barrier'],
+    [`CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem')`,
+      `CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem','titulo','alt_no_uso')`],
     ['ALTER TABLE membros ENABLE REPLICA TRIGGER poc_patente',
       'ALTER TABLE membros ENABLE TRIGGER poc_patente'],
     ['ALTER TABLE regionais_representantes DROP CONSTRAINT representantes_mesma_unidade; ALTER TABLE regionais_representantes ADD CONSTRAINT representantes_mesma_unidade FOREIGN KEY (membro_id) REFERENCES membros(id)',
