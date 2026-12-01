@@ -14,8 +14,8 @@ export async function session(req: PayloadRequest) {
 export async function activeUnit(req: PayloadRequest, id: number) {
   const transaction = await session(req)
   const result = transaction
-    ? await transaction.execute(sql`SELECT ativo FROM regionais WHERE id = ${id}`)
-    : await mediaPool(req.payload).query('SELECT ativo FROM regionais WHERE id = $1', [id])
+    ? await transaction.execute(sql`SELECT (ativo AND elegivel) AS ativo FROM regionais WHERE id = ${id}`)
+    : await mediaPool(req.payload).query('SELECT (ativo AND elegivel) AS ativo FROM regionais WHERE id = $1', [id])
   return result.rows[0]?.ativo === true
 }
 

@@ -15,7 +15,9 @@ import { createLocalReq, getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
 import { mediaPool, MiB, originalKey, limits } from '../src/media/model.ts'
-import { closeStorage, fetchObject, storeFile } from '../src/media/storage.ts'
+import { closeStorage, fetchObject, storage, storeFile } from '../src/media/storage.ts'
+import { workOnce } from '../src/media/worker.ts'
+import type { PutObjectCommandInput } from '@aws-sdk/client-s3'
 
 type Doc = { id: number; [field: string]: unknown }
 type Session = { token: string }
@@ -155,7 +157,7 @@ before(async () => {
   dfUnit = await write('regionais', geral, { nome: 'Brasília mídias fictícias', tipo: 'regional', slug: `df-midia-${suffix}` })
   rjUnit = await write('regionais', geral, { nome: 'Rio mídias fictícias', tipo: 'regional', slug: `rj-midia-${suffix}` })
   for (const [name, regional] of [['df', dfUnit.id], ['df2', dfUnit.id], ['rj', rjUnit.id]] as const) {
-    await write('users', geral, { email: `${name}-m-${suffix}@example.invalid`, password, perfil: 'regional', regional })
+    await write('users', geral, { nome: 'Operador fictício', email: `${name}-m-${suffix}@example.invalid`, password, perfil: 'regional', regional })
   }
   df = await login(`df-m-${suffix}@example.invalid`)
   df2 = await login(`df2-m-${suffix}@example.invalid`)
@@ -501,4 +503,73 @@ test('Cotas reservadas são aplicadas e recuperadas após expiração', async ()
   assert.equal((await persisted(asset)).fase, 'falhou')
   await assert.rejects(fetchObject(originalKey(asset.uuid)))
   await status(await api('midias/reserva', rj, 'POST', candidate), [201])
+})
+
+test('Geral processa mídia privada de Subsede Representativa ativa e Regional fica isolado', async () => {
+  const representative = await write('regionais', geral, {
+    nome: 'Representação de mídia', tipo: 'subsede_representativa', slug: 'representacao-midia', paginaPropria: true,
+  })
+  await status(await api(`regionais/${representative.id}`, df), [403, 404])
+  const request = { arquivo: 'representacao.png', tipo: 'imagem', tamanho: png.length, regional: representative.id }
+  await status(await api('midias/reserva', df, 'POST', request), [403])
+  const asset = await upload(geral, await json<Stored>(await api('midias/reserva', geral, 'POST', request), 201), png)
+  await workOnce(payload)
+  assert.equal((await persisted(asset)).fase, 'pronta')
+  assert.equal((await persisted(asset)).publicado, false)
+  await status(await download(asset, df), [404])
+  await status(await download(asset, geral), [200])
+})
+
+test('mudança de autoridade durante o processamento impede confirmar o derivado', async () => {
+  const email = `processamento-${suffix}@example.invalid`
+  const owner = await write('users', geral, { nome: 'Operador de teste', perfil: 'regional', regional: dfUnit.id, email, password })
+  const session = await login(email)
+  const asset = await upload(session, await reserve(session, 'autoridade.png', png.length), png)
+  const client = storage().client
+  const reachedStorage = Promise.withResolvers<void>()
+  const releaseStorage = Promise.withResolvers<void>()
+  const middleware = 'pausarGravacaoDeDerivado'
+  let paused = false
+  client.middlewareStack.add((next, context) => async args => {
+    const input = args.input as PutObjectCommandInput
+    if (!paused && context.commandName === 'PutObjectCommand' && input.Key?.includes(`/derivados/${asset.uuid}/`)) {
+      paused = true
+      reachedStorage.resolve()
+      await releaseStorage.promise
+    }
+    return next(args)
+  }, { step: 'initialize', name: middleware })
+  const processing = workOnce(payload)
+  try {
+    await Promise.race([reachedStorage.promise, processing.then(() => assert.fail('O worker não iniciou o derivado.'))])
+    await write(`users/${owner.id}`, geral, { regional: rjUnit.id }, true)
+  } finally {
+    releaseStorage.resolve()
+    client.middlewareStack.remove(middleware)
+    await processing
+  }
+  const interrupted = await persisted(asset)
+  assert.equal(interrupted.fase, 'pendente')
+  assert.equal(interrupted.otimizado, null)
+  assert.equal(interrupted.publicado, false)
+  await assert.rejects(fetchObject(`privado/derivados/${asset.uuid}/${interrupted.tentativa}/otimizado`), { name: 'NoSuchKey' })
+  await workOnce(payload)
+  assert.equal((await persisted(asset)).tentativa, interrupted.tentativa)
+  await status(await api(`midias/${asset.uuid}/repetir`, rj, 'POST'), [404])
+  await status(await api(`midias/${asset.uuid}/repetir`, geral, 'POST'), [202])
+  await workOnce(payload)
+  assert.equal((await persisted(asset)).fase, 'pronta')
+})
+
+test('processamento legado sem autoria da tentativa exige nova autorização', async () => {
+  const asset = await upload(geral, await reserve(geral, 'pendencia-legada.png', png.length), png)
+  await mediaPool(payload).query('UPDATE midias SET operador_processamento = NULL, tentativa = 1 WHERE id = $1', [asset.id])
+  await workOnce(payload)
+  const pending = await persisted(asset)
+  assert.equal(pending.fase, 'pendente')
+  assert.equal(Number(pending.tentativa), 1)
+  assert.equal(pending.otimizado, null)
+  await status(await api(`midias/${asset.uuid}/repetir`, geral, 'POST'), [202])
+  await workOnce(payload)
+  assert.equal((await persisted(asset)).fase, 'pronta')
 })

@@ -1,13 +1,13 @@
 # Modelo de domínio do Portal Administrativo do MC Os Papas
 
-**Etapa 04C.01 — Contrato e inventário.** Este documento relaciona as regras aprovadas ao modelo lógico, aponta lacunas da base integrada na Etapa 04B e delimita decisões para as próximas entregas. A especificação rege o comportamento. A arquitetura rege os limites técnicos e a segurança. O Design System orienta a experiência e identifica propostas pendentes. Código e site são evidências da implementação e do acervo. [Especificação](ADMIN_PROJECT_SPEC.md) · [Arquitetura](ADMIN_ARCHITECTURE.md) · [Design System](ADMIN_DESIGN_SYSTEM.md) · [Instruções](AGENTS.md)
+**Etapas 04C.01 e 04C.02 — Contrato, inventário e decisões de identidade e organização.** Este documento relaciona as regras aprovadas ao modelo lógico, aponta lacunas da base integrada na Etapa 04B e delimita decisões para as próximas entregas. A especificação rege o comportamento. A arquitetura rege os limites técnicos e a segurança. O Design System orienta a experiência e identifica propostas pendentes. Código e site são evidências da implementação e do acervo. [Especificação](ADMIN_PROJECT_SPEC.md) · [Arquitetura](ADMIN_ARCHITECTURE.md) · [Design System](ADMIN_DESIGN_SYSTEM.md) · [Instruções](AGENTS.md)
 
-## 1. Inventário na base 8ca9111
+## 1. Inventário da base 8ca9111 com a evolução da Etapa 04C.02
 
 | Estrutura | Natureza e estado atual | Evidência e lacuna principal |
 | --- | --- | --- |
-| Usuários administrativos | Entidade de autoridade. **Parcial**. | `users` tem e-mail, perfil, vínculo, ativo e sessão. Nome, autoria explícita da criação, último acesso e fluxos definitivos estão pendentes. [Coleções](admin/src/access/collections.ts) |
-| Sedes e Regionais | Entidade organizacional. **Parcial**. | `regionais` tem identidade, vínculo de capa e cadastro piloto com tipos `sede` e `regional`. Faltam os tipos restantes, a representação sem rota e as validações definitivas de publicação do RF-04. [Coleções](admin/src/access/collections.ts) |
+| Usuários administrativos | Entidade de autoridade. **Parcial**. | `users` tem e-mail, perfil, vínculo, ativo e sessão. A Etapa 04C.02 acrescenta nome, autoria da criação e último acesso, com lacunas legadas preservadas. Fluxos definitivos permanecem na Etapa 05. [Coleções](admin/src/access/collections.ts) |
+| Sedes e Regionais | Entidade organizacional. **Parcial**. | `regionais` preserva identidade e vínculo de capa. A Etapa 04C.02 acrescenta os quatro tipos, página própria independente e referências textuais de representantes. A projeção pública de unidades sem página própria continua condicionada à evolução do contrato. [Coleções](admin/src/access/collections.ts) |
 | Membros | Entidade de negócio regional. **Parcial**. | `membros` tem `titulo`, `patente`, vínculo e situação. Faltam cargo separado, foto e ordem. [Coleções](admin/src/access/collections.ts) |
 | Diretoria Nacional | Entidade de negócio nacional. **Parcial**. | `diretoria` tem `nomePublico`, vínculo opcional com membro, situação e foto por mídia. Faltam cargo, patente própria, unidade declarada e ordenação. [Coleções](admin/src/access/collections.ts) |
 | Agenda | Entidade de negócio com versões. **Parcial**. | `agenda` tem título, titularidade, capa e rascunhos. Faltam situação de negócio, categoria, organizador e contrato temporal. [Coleções](admin/src/access/collections.ts) |
@@ -24,7 +24,7 @@ Minha Sede é a edição restrita de uma unidade. Painel e Central de Publicaç�
 
 ## 2. Identidade, relacionamentos e estados
 
-As cardinalidades abaixo descrevem o domínio. Campos e representações novos são propostas técnicas desta etapa. Organização não implica uma hierarquia de subordinação entre unidades. O tipo de unidade e a existência de página própria são conceitos distintos. Uma Subsede Representativa sem rota continua identificável. [Modelo conceitual e RF-04](ADMIN_PROJECT_SPEC.md)
+As cardinalidades abaixo descrevem o domínio. As representações propostas estão identificadas no dicionário. Organização não implica uma hierarquia de subordinação entre unidades. O tipo de unidade e a existência de página própria são conceitos distintos. Uma Subsede Representativa sem rota continua identificável. [Modelo conceitual e RF-04](ADMIN_PROJECT_SPEC.md)
 
 ```mermaid
 erDiagram
@@ -41,7 +41,7 @@ erDiagram
     UNIDADE o|--o{ AUDITORIA : contexto
 ```
 
-- Uma conta Regional tem **exatamente uma unidade**. Cada unidade pode ter zero ou várias contas. Representar conta Geral com zero vínculo de atribuição. O vínculo com membro é independente. Elegibilidade de uma representação sem página para lotação administrativa exige confirmação institucional.
+- Uma conta Regional tem **exatamente uma unidade**. Cada unidade pode ter zero ou várias contas. Representar conta Geral com zero vínculo de atribuição. O vínculo com membro é independente. Sede Nacional, Regional e Subsede admitem lotação administrativa. Subsede Representativa é administrada exclusivamente pelo Geral, independentemente da existência de página própria.
 - Membro tem exatamente uma titularidade regional. Transferência pelo Geral mantém identidade, autoria e histórico e revalida acessos e operações pendentes. Usar a trilha e as versões para representar o histórico antes de considerar uma coleção de movimentações.
 - A Diretoria tem escopo nacional. Unidade e membro são vínculos de referência opcionais. Reaproveitar dados e mídia por revisão autorizada e congelar o material publicado. Edição, transferência ou desativação regional e substituição ordinária de mídia preservam a publicação nacional até ação do Geral. Revogação de segurança prevalece quando aplicável.
 - Agenda e Eventos têm zero vínculo quando nacionais e uma unidade quando regionais. Evento pode apontar para um compromisso. Um compromisso pode ser referenciado por vários eventos no modelo proposto. Validar escopo dos dois lados. Reaproveitar dados durante uma ação explícita, sem sincronização implícita ou duplicação entre vistas. Filantropia usa unidade opcional apenas para responsabilidade. Sua gestão permanece com o Geral. [RN-02 a RN-07, RN-10, RN-12 e RN-18](ADMIN_PROJECT_SPEC.md)
@@ -83,10 +83,10 @@ Titularidade deriva da conta ativa e da unidade atribuída. Somente o Geral auto
 
 | Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
 | --- | --- | --- | --- |
-| Nome de exibição e e-mail | `nome`* texto, `email` e-mail | C para os dois campos, com e-mail único. Normalização e confirmação de troca na Etapa 05. | Adm · RF-01, RF-10, RN-01 |
+| Nome de exibição e e-mail | `nome` texto, `email` e-mail | C para os dois campos, com e-mail único. Normalização e confirmação de troca na Etapa 05. | Adm · RF-01, RF-10, RN-01 |
 | Perfil e unidade atribuída | `perfil` enum, `regional` relação | C para perfil `geral` ou `regional`, sem padrão de permissão aprovado. Unidade Cond. para Regional, exatamente uma. | Rest · RF-10, RN-02 |
 | Situação da conta | `ativo` booleano | C. Padrão experimental `true`. Desativação revoga sessões. Preservar o último Geral ativo sob concorrência. | Adm · RN-07, RN-16 |
-| Datas e autoria de conta | `createdAt`, `criadoPor`* relação com conta, `ultimoAcessoEm`* instante | S. Registrar criador no fluxo normal. Último acesso vazio antes do primeiro. Identificar o processo de bootstrap na trilha é proposta técnica. | Rest · RF-10, CA-RF-10.1 |
+| Datas e autoria de conta | `createdAt`, `criadoPor` relação com conta, `ultimoAcessoEm` instante | S. Registrar criador no fluxo normal. Registrar último acesso pelo servidor após autenticação bem-sucedida. Dados desconhecidos de contas anteriores e a autoria do bootstrap ficam em branco. | Rest · RF-10, CA-RF-10.1 |
 | Credencial, sessão e recuperação | `password` entrada, hash e salt do Payload, `users_sessions` vínculo interno, expiração e dados de recuperação | S. Sessões de uma só conta e segredos excluídos de logs, auditoria, backup de sessões e projeções. MFA, convite e política de recuperação são da Etapa 05. | Rest · RF-01, RN-07, RN-17, RNF-02 |
 
 ### 3.2. Sedes, Regionais e representações
@@ -95,13 +95,13 @@ O Geral controla identidade, classificação e ciclo de vida. Em Minha Sede o Re
 
 | Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
 | --- | --- | --- | --- |
-| Nome e tipo | `nome` texto, `tipo` vocabulário | C no cadastro de unidade com identidade própria. Preservar Sede Nacional, Regional, Subsede e Subsede Representativa. Valores técnicos novos devem mapear `sede` e `regional` existentes. | Pub · RF-04, RN-04 |
-| Identidade de apresentação | `slug` texto, `paginaPropria`* booleano ou tipo de apresentação, `referenciaHistorica`* texto | Slug C na PoC, Cond. para rota própria no modelo sugerido. Único no espaço de rotas. Para representação sem rota, preservar ID histórico e identidade própria. Nome e tipo mudam sob autorização sem troca implícita de URL. | Pub na rota ou chave pública, Adm para origem · RN-11, RN-21 |
-| Cidade, estado e representante exibido | `cidade`, `estado`, `representante`* textos | Cidade e estado conforme registro. Para Subsede Representativa sem página, registrar cidade, estado e representante conforme acervo validado. Vínculo do representante a membro carece de validação. | Pub · RF-04 e Design System 6.3 |
+| Nome e tipo | `nome` texto, `tipo` vocabulário | C no cadastro de unidade. Preservar Sede Nacional, Regional, Subsede e Subsede Representativa. Usar `sede`, `regional`, `subsede` e `subsede_representativa`. Uma única `sede`, inclusive entre unidades inativas. | Pub · RF-04, RN-04 |
+| Identidade de apresentação | `slug` texto, `paginaPropria` booleano, `referenciaHistorica` texto | Slug C e único na base atual, com preservação dos existentes. O Geral pode alterar página própria independentemente do tipo. Inicialmente, somente Subsede Representativa começa sem página própria. A configuração não cria nem exclui rotas. Para representação sem rota, preservar ID histórico e identidade própria. Nome e tipo mudam sob autorização sem troca implícita de URL. | Pub na rota ou chave pública, Adm para origem · RN-11, RN-21 |
+| Cidade, estado e representantes | `cidade`, `estado` textos, `representantes` composição ordenada | Cidade, estado e pelo menos um representante são P para Subsede Representativa sem página. A Etapa 04C.02 aceita referências textuais históricas. O vínculo a membro da mesma unidade está aprovado e fica para a Etapa 04C.03, que deverá preservar integridade nas mudanças de titularidade. A representação não atribui permissões administrativas. | Pub · RF-04 e Design System 6.3 |
 | Descrição | `sobre` texto | P com página própria, dispensada para representação sem página. | Pub · RF-04, RN-18 |
 | Contatos, endereço e localização | `whatsapp`, `instagram`, `endereco`, `localizacao` textos e URL | O conforme a origem. Validar número, contato e URL. Gerar link de WhatsApp a partir do número. Contato temporário do acervo exige revisão antes de ser importado como oficial. | Pub · RN-04, RN-11 |
-| Coordenadas | `latitude`*, `longitude`* decimais | Cond. em par para posição de mapa. Preservar valor existente até atualização validada. Nenhum valor inferido. | Pub · RN-21, Design System 6.3 |
-| Capa e alt do uso | `capaMidia` relação, `altNoUso`* texto | P se página própria. Alternativa descritiva e não vazia. Dispensada a capa sem página própria. A referência fictícia `capa` em texto fica para reconciliação. | Pub apenas derivados e alt · RF-04, RF-09, RN-15 |
+| Coordenadas | `latitude`, `longitude` decimais | Cond. em par para posição de mapa. Preservar valor existente até atualização validada. Nenhum valor inferido. | Pub · RN-21, Design System 6.3 |
+| Capa e alt do uso | `capaMidia` relação, `altNoUso` texto | P se página própria. Alternativa descritiva e não vazia. Dispensada a capa sem página própria. A referência fictícia `capa` em texto fica para reconciliação. | Pub apenas derivados e alt · RF-04, RF-09, RN-15 |
 | Ordem e situação | `ordem` inteiro, `ativo` booleano | S no controle de acesso e C para a situação. Padrões experimentais `0` e `true`. Reativação preserva registros e exige novo login das contas elegíveis. | Adm, ordem refletida na projeção · RN-04, RN-07, RN-08 |
 
 ### 3.3. Membros e Diretoria Nacional
@@ -139,12 +139,12 @@ Proposta de componente `periodo`* com `inicio`*, `fim`* e `precisao`* por limite
 
 ### 3.5. Mídias e galerias
 
-Geral administra conforme a matriz de acesso. Regional usa e gerencia mídias e galerias autorizadas de sua unidade. Processamento pronto, aprovação editorial e presença numa release são condições diferentes. Original, rascunho, prévia e evidência de autorização permanecem privados. [RF-09, RN-05, RN-14, RN-15 e RN-22](ADMIN_PROJECT_SPEC.md) · [Arquitetura de mídia](ADMIN_ARCHITECTURE.md) · [Validação atual](admin/src/media/approval.ts)
+Geral administra conforme a matriz de acesso. Regional usa e gerencia mídias e galerias autorizadas de sua unidade. Processamento pronto, aprovação editorial e presença numa release são condições diferentes. Original, rascunho, prévia e evidência de autorização permanecem privados. A elegibilidade administrativa define quais unidades podem receber contas Regionais. A titularidade da mídia permanece vinculada ao âmbito definido no envio. Processar mídia de uma unidade exige unidade ativa e autoridade vigente de quem solicitou o trabalho, inclusive quando o Geral administra uma Subsede Representativa. A fila revalida essas condições antes de confirmar derivados. [RF-09, RN-05, RN-14, RN-15 e RN-22](ADMIN_PROJECT_SPEC.md) · [Arquitetura de mídia](ADMIN_ARCHITECTURE.md) · [Validação atual](admin/src/media/approval.ts)
 
 | Campo | ID e tipo lógico | Obrigação, padrão e restrições | Classe e fonte |
 | --- | --- | --- | --- |
 | Identidade e origem do envio | `uuid` UUID, `arquivo` texto, `tipo` enum, `tamanho` inteiro em bytes | S na reserva. UUID único. Tipos atuais `imagem` e `video`. Validar tipo real e tamanho do conteúdo, sem confiar no nome enviado. | Adm, nunca usar nome do original como endereço público · RF-09, RN-15 |
-| Escopo e autoria | `regional` relação, `operador` referência de conta | S deriva escopo nacional ou regional. Operador obrigatório na operação. Revalidação para evitar acesso por efeitos indiretos. | Rest · RN-03, RN-05, RN-15 |
+| Escopo e autoria | `regional` relação, `operador` referência de conta, `operador_processamento` referência interna opcional de conta | S deriva escopo nacional ou regional. Operador obrigatório na operação. Revalidação para evitar acesso por efeitos indiretos. | Rest · RN-03, RN-05, RN-15 |
 | Fase, aprovação e tentativas | `fase` enum, `publicado` booleano, `tentativa` contador, `expira` instante, `erro` código | S. PoC inicia em `reservada`, `publicado=false` e `tentativa=0`. Fases atuais `reservada`, `recebendo`, `pendente`, `processando`, `pronta`, `falhou`. `publicado` representa aprovação explícita no recorte atual. | Adm para estado e falha sanitizada, Rest para metadados da fila · RF-09, RNF-11 |
 | Integridade e derivados | `mime` texto, `digest` SHA-256, `largura`, `altura` inteiros, `duracao` decimal, `origem`, `otimizado`, `miniatura`, `poster` referências de objeto | S após validação quando aplicável. A integridade e a prontidão são condições para servir resultados. Deduplicação no mesmo âmbito é proposta e não deve revelar presença de arquivos em outro. | Rest para chaves e original. Pub somente referência do derivado autorizado na release · RF-09, RN-15, RNF-05 |
 | Texto alternativo | `alt` texto e `altNoUso`* texto | P para cada imagem publicada, inclusive reutilizada. Permitir alt contextual e definir precedência na validação e projeção da revisão. Valores vazios, só espaços ou não descritivos não atendem. | Pub para alt efetivo · RF-09, RN-15, CA-RF-09.3 |
@@ -201,7 +201,12 @@ Auditoria é trilha de operações. Histórico editorial guarda as revisões res
 | Tema | Classificação | Contrato e encaminhamento |
 | --- | --- | --- |
 | Tipos de unidade | Aprovada | Sede Nacional, Regional, Subsede e Subsede Representativa. Distinguir o tipo organizacional da existência de página própria. A representação sem página mantém sua entrada institucional. Preservar nomes, localidades e identidade pública. |
-| Vínculos institucionais | Pendente de validação institucional | Confirmar quais unidades podem receber contas Regionais, se há relação formal de subordinação entre unidades e quais localidades e slugs representam cada unidade. O rótulo regional do protótipo, isoladamente, não determina esses vínculos. |
+| Elegibilidade e estrutura institucional | Aprovada | Sede Nacional, Regional e Subsede admitem contas Regionais. Subsede Representativa é gerida pelo Geral. A classificação não concede escopo nacional. A organização é plana, sem unidade superior ou herança de permissões. |
+| Mudança de classificação | Aprovada | O Geral pode alterar a classificação com auditoria, preservando ID, slug, vínculos e histórico. Resolver atribuições incompatíveis explicitamente antes da mudança, sem alterações automáticas de contas. |
+| Página própria | Aprovada | Indicador independente da classificação, gerido pelo Geral. A configuração não cria nem remove URLs. |
+| Representantes | Aprovada | Suportar um ou mais representantes, vínculo autorizado a membro da mesma unidade e referência textual histórica, sem inventar membros ou conceder autoridade. |
+| Vínculo persistido de representantes a membros | Reservada para etapa futura | Implementar na Etapa 04C.03 a validação nos dois sentidos, inclusive quando o membro mudar de unidade. |
+| Identificação do acervo | Pendente de validação institucional | Confirmar localidades, slugs e referências históricas no mapeamento do acervo. |
 | Patentes | Aprovada | Patente é distinta de cargo. Os valores que identificam os membros no acervo devem ser preservados. |
 | Catálogo de patentes | Pendente de validação institucional | Confirmar valores, grafias e eventual ordenação oficial. O campo `role` do site mistura patente e cargo em alguns registros e não estabelece hierarquia. |
 | Identidade dos itens dos catálogos | Proposta técnica | Para catálogos confirmados, representar código estável, rótulo editável, ordem explícita quando pertinente e inativação que preserve vínculos históricos. Valores técnicos de estado mantêm contratos próprios. |
@@ -241,7 +246,7 @@ A proposta mantém os identificadores adequados já usados por API e persistênc
 | Etapa | Entrega e dependências |
 | --- | --- |
 | 04C.01 — Contrato e inventário do domínio | Inventário, modelo lógico, rastreabilidade e questões para validação. Referência para todas as etapas seguintes. |
-| 04C.02 — Identidade e estrutura organizacional | Definir bases de contas, unidades e titularidade após a revisão do contrato, usando confirmações institucionais sobre vínculos. |
+| 04C.02 — Identidade e estrutura organizacional | Consolidar as bases de contas, unidades e titularidade com as seis decisões institucionais aprovadas. |
 | 04C.03 — Membros e Diretoria Nacional | Usar unidades e titularidade de 04C.02. Confirmar o mapeamento de cargo e patente e estabilizar o contrato mínimo de referências de mídia antes de implementar as coleções consumidoras. |
 | 04C.04 — Agenda, Eventos e Filantropia | Usar unidades de 04C.02 e a representação de datas e reutilização deste contrato. Depender da confirmação das taxonomias e das regras de vínculo aplicáveis. Estabilizar o contrato mínimo de referências de mídia antes de implementar as coleções consumidoras. |
 | 04C.05 — Mídias, Galerias e Configurações | Consolidar processamento de mídia, galerias, configurações, cotas e catálogos a partir do contrato mínimo de referências. |

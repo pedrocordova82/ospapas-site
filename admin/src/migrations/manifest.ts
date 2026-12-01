@@ -3,4 +3,7 @@ export const migrationNames = [
   '20261201_130208_seguranca',
   '20261201_130209_privilegios',
   '20261201_130210_testemunho',
+  '20261201_130211_tipos_unidade',
+  '20261201_130212_organizacao',
+  '20261201_130213_autoridade_midias',
 ] as const

@@ -31,6 +31,13 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         WHERE to_regclass('public.' || name) IS NULL
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('midias', 'operador_processamento', 'integer', false),
+          ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
+          ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
+          ('regionais', 'pagina_propria', 'boolean', true), ('regionais', 'elegivel', 'boolean', true),
+          ('regionais', 'referencia_historica', 'character varying', false),
+          ('regionais', 'representantes', 'jsonb', false), ('regionais', 'alt_no_uso', 'character varying', false),
+          ('regionais', 'latitude', 'numeric', false), ('regionais', 'longitude', 'numeric', false),
           ('poc_audit', 'id', 'uuid', true), ('poc_audit', 'instante', 'timestamp with time zone', true),
           ('poc_audit', 'operador', 'integer', false), ('poc_audit', 'processo', 'text', false),
           ('poc_audit', 'ambiente', 'text', true), ('poc_audit', 'regional', 'integer', false),
@@ -63,8 +70,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('regionais', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('membros', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('midias', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
-          ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo'),
-          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id'),
+          ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo,nome,criado_por_id'),
+          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,representantes,referencia_historica'),
           ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id'),
           ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
           ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id'),
@@ -85,6 +92,41 @@ export async function assertDatabaseReady(client: DatabaseClient) {
             ), ''::bytea)
             AND tgqual IS NULL AND tgattr::text = '' AND NOT tgisinternal
         )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('users', 'users_escopo', 'CHECK ((((perfil = ''geral''::enum_users_perfil) AND (regional_id IS NULL)) OR ((perfil = ''regional''::enum_users_perfil) AND (regional_id IS NOT NULL))))', NULL),
+          ('users', 'users_unidade_elegivel', 'FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)', 'regionais'),
+          ('regionais', 'regionais_elegibilidade', 'UNIQUE (id, elegivel)', NULL),
+          ('midias', 'midias_operador_processamento_fkey', 'FOREIGN KEY (operador_processamento) REFERENCES users(id)', 'users'),
+          ('regionais', 'regionais_coordenadas', NULL, NULL),
+          ('regionais', 'regionais_ordem_inteira', NULL, NULL)
+        ) AS expected(table_name, constraint_name, definition, target)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('public.' || expected.table_name)
+            AND c.conname = expected.constraint_name AND c.convalidated AND NOT c.condeferrable
+            AND (expected.definition IS NULL OR pg_get_constraintdef(c.oid) = expected.definition)
+            AND (expected.target IS NULL OR c.confrelid = to_regclass('public.' || expected.target))
+        )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('users', 'unidade_elegivel', 'true'),
+          ('regionais', 'elegivel', '(tipo <> ''subsede_representativa''::enum_regionais_tipo)')
+        ) AS expected(table_name, column_name, expression)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+          WHERE a.attrelid = to_regclass('public.' || expected.table_name)
+            AND a.attname = expected.column_name AND a.attgenerated = 's'
+            AND pg_get_expr(d.adbin, d.adrelid) = expected.expression
+        )
+      ) AND EXISTS (
+        SELECT FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        WHERE i.indexrelid = to_regclass('public.regionais_sede_nacional')
+          AND i.indrelid = to_regclass('public.regionais') AND am.amname = 'btree'
+          AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
+          AND i.indnatts = 1 AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'tipo'
+          AND pg_get_expr(i.indpred, i.indrelid) = '(tipo = ''sede''::enum_regionais_tipo)'
       ) AND EXISTS (
         SELECT FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid

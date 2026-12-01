@@ -1,4 +1,4 @@
-import { requireDirectConnection } from '../security/database.ts'
+import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,7 +9,9 @@ import { detectMedia, receiveBody } from './ingest.ts'
 import { limits, mediaPool, originalKey, reservation, temporaryRoot } from './model.ts'
 import { fetchObject, removeObject, storeFile } from './storage.ts'
 import { auditContext, checkUnit, lockOperator } from '../security/controls.ts'
-import { coordinateSQL, reconcileSecurity } from '../security/coordination.ts'
+import { publicationEnvironment } from '../publication/store.ts'
+import { processingAuthority } from './authorization.ts'
+import { coordinateSQL, reconcileSecurity, securitySuspended } from '../security/coordination.ts'
 
 async function operator(req: PayloadRequest) {
   const user = actor(req)
@@ -111,6 +113,28 @@ const reserve: Endpoint['handler'] = async req => {
   }
 }
 
+async function processingChange(
+  req: PayloadRequest,
+  change: (client: DatabaseClient) => Promise<void>,
+) {
+  const client = await mediaPool(req.payload).connect()
+  try {
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    await assertOperational(client)
+    await lockOperator(client, req)
+    if (await securitySuspended(client, publicationEnvironment())) {
+      throw new APIError('Mudança de segurança pendente de reconciliação.', 503)
+    }
+    await change(client)
+    await client.query('COMMIT')
+  } catch (error) {
+    await client.query('ROLLBACK').catch(() => undefined)
+    throw error
+  } finally {
+    client.release()
+  }
+}
+
 const upload: Endpoint['handler'] = async req => {
   const user = await operator(req)
   const doc = await scopedMedia(req)
@@ -120,10 +144,15 @@ const upload: Endpoint['handler'] = async req => {
   const declared = req.headers.get('content-length')
   if (declared !== null && Number(declared) !== doc.tamanho) throw new APIError('Tamanho diferente da reserva.', 413)
   const pool = mediaPool(req.payload)
-  const taken = await pool.query(`
-    UPDATE midias SET fase = 'recebendo' WHERE id = $1 AND fase = 'reservada' AND expira > now()
-  `, [doc.id])
-  if (!taken.rowCount) throw new APIError('Reserva expirada ou já utilizada.', 409)
+  const scope = relationID(doc.regional) ?? null
+  await processingChange(req, async client => {
+    const taken = await client.query(`
+      UPDATE midias SET fase = 'recebendo'
+      WHERE id = $1 AND fase = 'reservada' AND expira > now()
+        AND operador = $2 AND regional_id IS NOT DISTINCT FROM $3::integer
+    `, [doc.id, user.id, scope])
+    if (!taken.rowCount) throw new APIError('Reserva expirada ou já utilizada.', 409)
+  })
   const root = temporaryRoot('envios')
   await mkdir(root, { recursive: true, mode: 0o700 })
   const dir = await mkdtemp(join(root, 'envio-'))
@@ -138,11 +167,15 @@ const upload: Endpoint['handler'] = async req => {
     }
     await storeFile(key, file, mime)
     originalStored = true
-    const queued = await pool.query(`
-      UPDATE midias SET fase = 'pendente', digest = $2, mime = $3, origem = $4, updated_at = now()
-      WHERE id = $1 AND fase = 'recebendo' AND expira > now()
-    `, [doc.id, digest, mime, key])
-    if (!queued.rowCount) throw new APIError('A reserva expirou durante o envio.', 409)
+    await processingChange(req, async client => {
+      const queued = await client.query(`
+        UPDATE midias SET fase = 'pendente', digest = $2, mime = $3, origem = $4,
+          operador_processamento = $5, updated_at = now()
+        WHERE id = $1 AND fase = 'recebendo' AND expira > now()
+          AND operador = $5 AND regional_id IS NOT DISTINCT FROM $6::integer
+      `, [doc.id, digest, mime, key, user.id, scope])
+      if (!queued.rowCount) throw new APIError('A reserva expirou durante o envio.', 409)
+    })
     return Response.json({ fase: 'pendente' }, { status: 202 })
   } catch (error) {
     await pool.query("UPDATE midias SET fase = 'falhou', erro = 'envio' WHERE id = $1 AND fase = 'recebendo'", [doc.id])
@@ -159,11 +192,15 @@ const upload: Endpoint['handler'] = async req => {
 
 const retry: Endpoint['handler'] = async req => {
   const doc = await scopedMedia(req)
-  const changed = await mediaPool(req.payload).query(`
-    UPDATE midias SET fase = 'pendente', erro = null, updated_at = now()
-    WHERE id = $1 AND fase = 'falhou' AND digest IS NOT NULL AND tentativa < $2 AND NOT publicado
-  `, [doc.id, limits.attempts])
-  if (!changed.rowCount) throw new APIError('Mídia sem tentativa disponível.', 409)
+  await processingChange(req, async client => {
+    const changed = await client.query(`
+      UPDATE midias SET fase = 'pendente', erro = null, operador_processamento = $2, updated_at = now()
+      WHERE id = $1 AND digest IS NOT NULL AND tentativa < $3 AND NOT publicado
+        AND regional_id IS NOT DISTINCT FROM $4::integer
+        AND (fase = 'falhou' OR (fase = 'pendente' AND NOT ${processingAuthority}))
+    `, [doc.id, actor(req)!.id, limits.attempts, relationID(doc.regional) ?? null])
+    if (!changed.rowCount) throw new APIError('Mídia sem tentativa disponível.', 409)
+  })
   return Response.json({ fase: 'pendente' }, { status: 202 })
 }
 
@@ -241,11 +278,15 @@ const poster: Endpoint['handler'] = async req => {
   }
   if (typeof data.segundo !== 'number' || !Number.isFinite(data.segundo) || data.segundo < 0 ||
       data.segundo >= doc.duracao) throw new APIError('Instante fora do vídeo.', 400)
-  const updated = await pool.query(`
-    UPDATE midias SET fase = 'pendente', segundo = $2, posterior = null, updated_at = now()
-    WHERE id = $1 AND fase = 'pronta' AND NOT publicado AND tentativa < $3
-  `, [doc.id, data.segundo, limits.attempts])
-  if (!updated.rowCount) throw new APIError('O estado da mídia mudou ou as tentativas terminaram.', 409)
+  await processingChange(req, async client => {
+    const updated = await client.query(`
+      UPDATE midias SET fase = 'pendente', segundo = $2, posterior = null,
+        operador_processamento = $3, updated_at = now()
+      WHERE id = $1 AND fase = 'pronta' AND NOT publicado AND tentativa < $4
+        AND regional_id IS NOT DISTINCT FROM $5::integer
+    `, [doc.id, data.segundo, actor(req)!.id, limits.attempts, relationID(doc.regional) ?? null])
+    if (!updated.rowCount) throw new APIError('O estado da mídia mudou ou as tentativas terminaram.', 409)
+  })
   return Response.json({ fase: 'pendente' }, { status: 202 })
 }
 

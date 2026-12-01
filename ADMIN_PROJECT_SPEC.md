@@ -82,7 +82,9 @@ Exibir indicadores de conteúdo relevantes, próximos eventos, atividades admini
 
 Validar os dados de contato e as URLs externas e gerar automaticamente o link do WhatsApp a partir do número cadastrado. Preservar as URLs públicas existentes. Para desativar ou reativar uma unidade, aplicar o RN-07.
 
-**Publicação e acervo.** Publicar uma unidade com página pública própria exige descrição (Sobre a Sede), imagem de capa e texto alternativo descritivo e não vazio, inclusive em Minha Sede. Permitir rascunhos incompletos. Subsedes Representativas sem página própria dispensam descrição e capa. Na migração, preservar as referências históricas existentes e encaminhar lacunas à revisão administrativa, sem inventar descrições ou imagens nem despublicar automaticamente.
+**Organização.** Usar uma coleção de unidades, com no máximo uma Sede Nacional, inclusive entre inativas, sem subordinação ou herança de permissões. O Geral pode alterar a classificação com auditoria e preservação de identidade, vínculos e histórico, após resolver explicitamente atribuições incompatíveis. A página própria é independente da classificação e pode ser alterada pelo Geral sem criar ou remover rotas. Suportar vários representantes, com vínculos autorizados a membros da mesma unidade ou referências históricas textuais. Representação não concede autoridade administrativa.
+
+**Publicação e acervo.** Publicar uma unidade com página pública própria exige descrição (Sobre a Sede), imagem de capa e texto alternativo descritivo e não vazio, inclusive em Minha Sede. Permitir rascunhos incompletos. Subsedes Representativas sem página própria exigem cidade, estado e representantes. WhatsApp é opcional. Descrição e capa são dispensadas. Na migração, preservar as referências históricas existentes e encaminhar lacunas à revisão administrativa, sem inventar descrições ou imagens nem despublicar automaticamente.
 
 ### RF-05 — Membros
 
@@ -161,7 +163,7 @@ Manter rascunhos, prévias e mídias privadas fora do acesso público. Publicar 
 | ID | Regra | Origem |
 | --- | --- | --- |
 | RN-01 | Toda ação administrativa exige uma conta individual ativa. O cadastro de membro é independente. Somente o Geral autorizado provisiona contas e modifica permissões. O e-mail é único e o cadastro público é vedado. | RF-01, RF-10 |
-| RN-02 | Cada Regional é vinculado a uma unidade. A unidade pode ter vários administradores, cada qual com conta e sessões próprias. | RF-01, RF-10 |
+| RN-02 | O Geral tem escopo nacional, sem unidade atribuída. Cada Regional tem exatamente uma unidade elegível. Sede Nacional, Regional e Subsede podem ter várias contas Regionais, cada qual com sessões próprias. Subsede Representativa é administrada exclusivamente pelo Geral. A classificação da unidade não concede escopo nacional. | RF-01, RF-10 |
 | RN-03 | O backend valida perfil, titularidade, registro, ação e campos em todas as operações. Inclui listagens, indicadores, relacionamentos, mídia, versões, APIs, operações em lote e endpoints personalizados. O Regional só acessa registros administrativos autorizados da unidade atribuída. | RF-02 a RF-12 |
 | RN-04 | O Regional pode editar somente os seis campos de Minha Sede. Identidade, ordenação, situação da unidade, atribuições administrativas e titularidade regional só podem mudar em operações autorizadas ao Geral. | RF-04, RF-05, RF-10 |
 | RN-05 | A autorização também vale para os efeitos indiretos. Vínculos, substituições de mídia e alterações em fontes reutilizadas devem preservar o conteúdo nacional e de outras unidades contra alterações regionais. O reaproveitamento pela Diretoria requer ação autorizada do Geral. | RF-03, RF-07, RF-09 |

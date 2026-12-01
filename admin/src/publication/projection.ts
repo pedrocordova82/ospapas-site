@@ -1,6 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { APIError, type PayloadRequest } from 'payload'
 import { actor, deny, relationID } from '../access/policies.ts'
+import { unitPublicationIssue } from '../access/organization.ts'
 import { eligiblePoster } from '../media/approval.ts'
 import type { Rows, Section } from './contract.ts'
 
@@ -11,6 +12,7 @@ export type PendingRow = {
   sourceId: number
   dado: Rows[Section] | null
   capa?: number
+  altCapa?: string
   video?: number
   unidade?: number
 }
@@ -65,6 +67,12 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
   const publicId = stableID(colecao, id)
   if (doc.ativo !== true) return { colecao, id: publicId, sourceId: id, dado: null, unidade }
 
+  const capa = relationID(doc.capaMidia)
+  if (colecao === 'sedes') {
+    const issue = unitPublicationIssue(doc, capa)
+    if (issue) throw new APIError(issue, 409)
+  }
+  const altCapa = colecao === 'sedes' && typeof doc.altNoUso === 'string' ? doc.altNoUso.trim() || undefined : undefined
   const regional = colecao === 'sedes' || !unidade ? null : stableID('sedes', unidade)
   const identity = { id: publicId, regional }
   const text = (field: string) => typeof doc[field] === 'string' ? doc[field] as string : ''
@@ -87,7 +95,6 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
     default:
       dado = { ...identity, titulo: text('titulo') }
   }
-  const capa = relationID(doc.capaMidia)
   const video = colecao === 'eventos' ? relationID(doc.videoMidia) : undefined
   if (capa && !eligiblePoster(await loadMedia(req, capa), unidade, true)) {
     throw new APIError('A capa deve estar aprovada e pertencer ao mesmo âmbito.', 409)
@@ -99,5 +106,5 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
       throw new APIError('O vídeo e seu pôster devem estar aprovados no mesmo âmbito.', 409)
     }
   }
-  return { colecao, id: publicId, sourceId: id, dado, capa, video, unidade }
+  return { colecao, id: publicId, sourceId: id, dado, capa, altCapa, video, unidade }
 }

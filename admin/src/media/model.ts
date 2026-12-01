@@ -25,6 +25,7 @@ export type Media = {
   fase: 'reservada' | 'recebendo' | 'pendente' | 'processando' | 'pronta' | 'falhou'
   regional_id: number | null
   operador: number
+  operador_processamento: number | null
   tamanho: number
   digest: string | null
   mime: string | null

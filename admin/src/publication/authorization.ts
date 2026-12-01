@@ -1,3 +1,4 @@
+import { unitPublicationIssue } from '../access/organization.ts'
 import { relationID } from '../access/policies.ts'
 import type { mediaPool } from '../media/model.ts'
 import { isSection, type Section } from './contract.ts'
@@ -32,7 +33,7 @@ export async function publicationRefusal(
   if (!activeAdministrator(operator) || !activeAdministrator(caller) ||
       (caller.id !== operatorID && caller.perfil !== 'geral')) return 'autorizacao_revogada'
   if (operator.perfil === 'regional') {
-    const { rows: [unit] } = await client.query(`SELECT ativo FROM regionais WHERE id = $1 ${share}`, [operator.regional_id])
+    const { rows: [unit] } = await client.query(`SELECT (ativo AND elegivel) AS ativo FROM regionais WHERE id = $1 ${share}`, [operator.regional_id])
     if (unit?.ativo !== true) return 'autorizacao_revogada'
   }
 
@@ -46,11 +47,15 @@ export async function publicationRefusal(
     const section = record.colecao
     if (!isSection(section)) return 'registro_alterado'
     const hasRegion = section !== 'sedes' && section !== 'diretoria'
-    const { rows: [source] } = await client.query<{ ativo: boolean; regional: number | null; status: string | null }>(`
+    const { rows: [source] } = await client.query<{ ativo: boolean; regional: number | null; status: string | null; pagina_propria: boolean | null }>(`
       SELECT ativo, ${hasRegion ? 'regional_id' : 'null'} AS regional,
-        ${section === 'agenda' ? '_status' : 'null'} AS status
+        ${section === 'agenda' ? '_status' : 'null'} AS status,
+        ${section === 'sedes' ? 'pagina_propria' : 'null'} AS pagina_propria
       FROM ${tables[section]} WHERE id = $1 ${share}
     `, [record.sourceId])
+    if (section === 'sedes' && record.dado && unitPublicationIssue({
+      ...record.dado, paginaPropria: source?.pagina_propria, altNoUso: record.altCapa,
+    }, record.capa)) return 'unidade_invalida'
     if (!source) return 'registro_alterado'
     const owner = section === 'sedes' ? record.sourceId : relationID(source.regional)
     if (operator.perfil === 'regional' && (section === 'diretoria' || owner !== relationID(operator.regional_id))) {

@@ -37,7 +37,7 @@ export const auditChange: CollectionBeforeChangeHook = async ({ collection, req,
         (user.perfil === 'regional' && relationID(current.regional_id) !== region)) deny()
     if (user.perfil === 'regional') {
       const { rows: [unit] } = await transaction.execute(sql`
-        SELECT ativo FROM regionais WHERE id = ${region} FOR SHARE
+        SELECT (ativo AND elegivel) AS ativo FROM regionais WHERE id = ${region} FOR SHARE
       `)
       if (unit?.ativo !== true) deny('Unidade administrativa inativa.')
     }
@@ -93,7 +93,7 @@ export async function lockOperator(client: DatabaseClient, req: PayloadRequest) 
   if (current?.ativo !== true || current.perfil !== user.perfil) deny()
   if (user.perfil === 'regional') {
     if (relationID(current.regional_id) !== relationID(user.regional)) deny()
-    const { rows: [unit] } = await client.query('SELECT ativo FROM regionais WHERE id = $1 FOR SHARE', [current.regional_id])
+    const { rows: [unit] } = await client.query('SELECT (ativo AND elegivel) AS ativo FROM regionais WHERE id = $1 FOR SHARE', [current.regional_id])
     if (unit?.ativo !== true) deny('Unidade administrativa inativa.')
   }
 }

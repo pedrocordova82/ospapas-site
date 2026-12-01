@@ -3,6 +3,9 @@ import * as seguranca from './20261201_130208_seguranca.ts'
 import * as privilegios from './20261201_130209_privilegios.ts'
 
 import * as testemunho from './20261201_130210_testemunho.ts'
+import * as tiposUnidade from './20261201_130211_tipos_unidade.ts'
+import * as organizacao from './20261201_130212_organizacao.ts'
+import * as autoridadeMidias from './20261201_130213_autoridade_midias.ts'
 import { migrationNames } from './manifest.ts'
 
 export const migrations = [
@@ -10,4 +13,7 @@ export const migrations = [
   { name: migrationNames[1], ...seguranca },
   { name: migrationNames[2], ...privilegios },
   { name: migrationNames[3], ...testemunho },
+  { name: migrationNames[4], ...tiposUnidade },
+  { name: migrationNames[5], ...organizacao },
+  { name: migrationNames[6], ...autoridadeMidias },
 ]

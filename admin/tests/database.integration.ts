@@ -233,6 +233,43 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
   await startup(source)
 })
 
+test('prontidão recusa definições organizacionais incompatíveis com os nomes esperados', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'organization-')))
+  const index = "CREATE UNIQUE INDEX regionais_sede_nacional ON regionais (tipo) WHERE tipo = 'sede'"
+  const fk = 'ALTER TABLE users ADD CONSTRAINT users_unidade_elegivel FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)'
+  const dropFK = 'ALTER TABLE users DROP CONSTRAINT users_unidade_elegivel;'
+  const dropUnique = 'ALTER TABLE regionais DROP CONSTRAINT regionais_elegibilidade;'
+  const dropCheck = 'ALTER TABLE users DROP CONSTRAINT users_escopo;'
+  const cases = [
+    [index.replace('(tipo)', '(id)'), index],
+    [index.replace("= 'sede'", "= 'regional'"), index],
+    [index.replace('UNIQUE ', ''), index],
+  ].map(([change, restore]) =>
+    ['DROP INDEX regionais_sede_nacional; ' + change, 'DROP INDEX regionais_sede_nacional; ' + restore])
+  cases.push(
+    ["ALTER TABLE regionais ALTER COLUMN elegivel SET EXPRESSION AS (tipo <> 'sede')",
+      "ALTER TABLE regionais ALTER COLUMN elegivel SET EXPRESSION AS (tipo <> 'subsede_representativa')"],
+    ['ALTER TABLE users ALTER COLUMN unidade_elegivel SET EXPRESSION AS (false)',
+      'ALTER TABLE users ALTER COLUMN unidade_elegivel SET EXPRESSION AS (true)'],
+    [dropFK + ' ALTER TABLE users ADD CONSTRAINT users_unidade_elegivel FOREIGN KEY (regional_id) REFERENCES regionais(id)',
+      dropFK + fk],
+    [dropFK + dropUnique + ' ALTER TABLE regionais ADD CONSTRAINT regionais_elegibilidade UNIQUE (elegivel, id); ' + fk,
+      dropFK + dropUnique + ' ALTER TABLE regionais ADD CONSTRAINT regionais_elegibilidade UNIQUE (id, elegivel); ' + fk],
+    [dropCheck + ' ALTER TABLE users ADD CONSTRAINT users_escopo CHECK (true)',
+      dropCheck + " ALTER TABLE users ADD CONSTRAINT users_escopo CHECK ((perfil = 'geral' AND regional_id IS NULL) OR (perfil = 'regional' AND regional_id IS NOT NULL))"],
+  )
+
+  for (const [alter, restore] of cases) {
+    await query(run, alter)
+    try {
+      await assert.rejects(startup(source), /estruturas e migrações exigidas/, alter)
+    } finally {
+      await query(run, restore)
+    }
+    await startup(source)
+  }
+})
+
 test('provas e testemunhos são vinculados à intenção observada, alvo e transação', async () => {
   const pool = mediaPool(payload)
   const operation = randomUUID()
@@ -285,4 +322,51 @@ test('provas e testemunhos são vinculados à intenção observada, alvo e trans
     await tx.query('ROLLBACK')
     tx.release()
   }
+})
+
+test('a unicidade nacional e a elegibilidade resistem a escritas concorrentes', async () => {
+  const pool = mediaPool(payload)
+  const create = (slug: string, tipo: string) => pool.query(
+    'INSERT INTO regionais (nome, slug, tipo, ativo, pagina_propria) VALUES ($1,$1,$2,false,true) RETURNING id',
+    [slug, tipo],
+  )
+  const nationals = await Promise.allSettled([create('sede-a', 'sede'), create('sede-b', 'sede')])
+  assert.equal(nationals.filter(result => result.status === 'fulfilled').length, 1)
+  assert.ok(nationals.some(result => result.status === 'rejected' && result.reason.code === '23505'))
+
+  const { rows: [unit] } = await create('atribuicao-concorrente', 'regional')
+  const results = await Promise.allSettled([
+    pool.query("UPDATE regionais SET tipo = 'subsede_representativa' WHERE id = $1", [unit.id]),
+    pool.query("INSERT INTO users (email, perfil, regional_id) VALUES ('corrida@example.invalid','regional',$1)", [unit.id]),
+  ])
+  assert.equal(results.filter(result => result.status === 'fulfilled').length, 1)
+  assert.ok(results.some(result => result.status === 'rejected' && result.reason.code === '23503'))
+})
+
+test('evolução da base 04B mantém IDs, vínculos e metadados desconhecidos', async () => {
+  const { runtime, migrator } = await fixture('upgrade')
+  await exec(process.execPath, ['--input-type=module', '-e', `
+    const { getPayload } = await import('payload')
+    const { createConfig } = await import('./src/payload.config.ts')
+    const { adminConfig } = await import('./src/config.ts')
+    const { migrations } = await import('./src/migrations/index.ts')
+    const config = createConfig({ ...adminConfig(), database: new URL(process.env.DATABASE_MIGRATION_URL) })
+    const payload = await getPayload({ config, disableOnInit: true })
+    await payload.db.migrate({ migrations: migrations.slice(0, 4) })
+    await payload.destroy()
+    await payload.db.pool.end()
+  `], { cwd: root, timeout: 25_000, env: {
+    ...process.env, DATABASE_URL: runtime.href, DATABASE_MIGRATION_URL: migrator.href,
+  } })
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'upgrade-')))
+  await query(run, `
+    INSERT INTO regionais (id,nome,tipo,slug) VALUES (31,'Legado fictício','regional','legado-organizacional');
+    INSERT INTO users (id,email,perfil,regional_id) VALUES (42,'legado@example.invalid','regional',31);
+  `)
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, `SELECT
+    (u.nome IS NULL AND u.criado_por_id IS NULL AND u.ultimo_acesso_em IS NULL AND r.pagina_propria)
+    FROM users u JOIN regionais r ON u.regional_id = r.id WHERE u.id = 42 AND r.id = 31
+      AND r.slug = 'legado-organizacional'`), 't')
 })

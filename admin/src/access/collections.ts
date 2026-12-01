@@ -4,6 +4,9 @@ import { APIError, type Access, type CollectionBeforeChangeHook, type Collection
 import { coverField, validateCover, validateVideo } from '../media/collection.ts'
 import { retainActiveGeneral } from './last-general.ts'
 import { actor, canUsePanel, deny, geral, limitToRegion, protectFields, rejectNested, relationID } from './policies.ts'
+import { sql } from '@payloadcms/db-postgres'
+import { session } from '../security/database.ts'
+import { unitTypes, validateUnit, whatsappLink } from './organization.ts'
 import { checkUnit } from '../security/controls.ts'
 
 const denyDelete = () => false
@@ -22,8 +25,8 @@ const accountScope: Access = ({ req }) => {
   if (!user) return false
   return user.perfil === 'geral' || { id: { equals: user.id } }
 }
-const selfService = new Set(['password'])
-const accountFields = new Set(['id', 'email', 'perfil', 'regional', 'ativo', 'createdAt', 'updatedAt'])
+const selfService = new Set(['password', 'nome'])
+const accountFields = new Set(['id', 'email', 'perfil', 'regional', 'ativo', 'createdAt', 'updatedAt', 'criadoPor', 'ultimoAcessoEm'])
 
 const users: CollectionConfig = {
   slug: 'users',
@@ -43,6 +46,10 @@ const users: CollectionConfig = {
         deny('A recuperação por e-mail está fora desta prova de conceito.')
       }
       if (operation !== 'update') return
+      if (Object.hasOwn(args.data ?? {}, 'nome') &&
+          (typeof args.data?.nome !== 'string' || !args.data.nome.trim())) {
+        throw new APIError('Informe o nome de exibição.', 400)
+      }
       const id = 'id' in args ? relationID(args.id) : undefined
       if (id == null) deny('Altere uma conta administrativa por vez.')
       if (actor(req)?.perfil === 'regional') {
@@ -54,10 +61,31 @@ const users: CollectionConfig = {
       await checkUnit(req, user)
       return user
     }],
+    afterLogin: [async ({ req, user }) => {
+      const transaction = await session(req)
+      if (!transaction) throw new APIError('Autenticação exige transação.', 409)
+      const { rows: [row] } = await transaction.execute(sql`
+        UPDATE users SET ultimo_acesso_em = clock_timestamp() WHERE id = ${user.id}
+        RETURNING ultimo_acesso_em
+      `)
+      return { ...user, ultimoAcessoEm: row?.ultimo_acesso_em }
+    }],
     beforeChange: [async ({ data, operation, originalDoc, req, context }) => {
       const operator = actor(req)
       if (!operator && !(operation === 'create' && context.pocBootstrap === experimentalBootstrap &&
           applicationEnvironment() === 'dev')) deny()
+
+      delete data.ultimoAcessoEm
+      if (operation === 'create') {
+        data.criadoPor = operator ? relationID(operator.id) : null
+        if (operator && (typeof data.nome !== 'string' || !data.nome.trim())) {
+          throw new APIError('Informe o nome de exibição.', 400)
+        }
+      } else {
+        delete data.criadoPor
+      }
+
+      if (typeof data.nome === 'string') data.nome = data.nome.trim()
 
       const perfil = data.perfil ?? originalDoc?.perfil
       const ativo = data.ativo ?? originalDoc?.ativo ?? true
@@ -83,13 +111,16 @@ const users: CollectionConfig = {
       options: [{ label: 'Geral', value: 'geral' }, { label: 'Regional', value: 'regional' }],
       access: { create: geral, update: geral },
     },
+    { name: 'nome', type: 'text', maxLength: 150 },
+    { name: 'criadoPor', type: 'relationship', relationTo: 'users', maxDepth: 0, access: { create: () => false, update: () => false } },
+    { name: 'ultimoAcessoEm', type: 'date', access: { create: () => false, update: () => false } },
     regionalField(),
     { ...activeField, access: { create: geral, update: geral } },
   ],
 }
 
-const editableRegionFields = new Set(['sobre', 'whatsapp', 'instagram', 'endereco', 'localizacao', 'capa', 'capaMidia'])
-const unitIdentityFields = new Set(['id', 'nome', 'tipo', 'cidade', 'estado', 'slug', 'ordem', 'ativo', 'createdAt', 'updatedAt'])
+const editableRegionFields = new Set(['sobre', 'whatsapp', 'instagram', 'endereco', 'localizacao', 'capa', 'capaMidia', 'altNoUso'])
+const unitIdentityFields = new Set(['id', 'nome', 'tipo', 'cidade', 'estado', 'slug', 'ordem', 'ativo', 'createdAt', 'updatedAt', 'paginaPropria', 'referenciaHistorica', 'latitude', 'longitude', 'representantes'])
 const regionScope = limitToRegion('id')
 const regionais: CollectionConfig = {
   slug: 'regionais',
@@ -106,17 +137,28 @@ const regionais: CollectionConfig = {
       const id = 'id' in args ? relationID(args.id) : undefined
       await protectFields('regionais', { req, id, data: args.data }, editableRegionFields, unitIdentityFields)
     }
-  }], beforeChange: [validateCover] },
+  }], beforeChange: [validateUnit, validateCover] },
   fields: [
     { name: 'nome', type: 'text', required: true, access: { update: geral } },
-    { name: 'tipo', type: 'select', options: ['sede', 'regional'], required: true, access: { update: geral } },
+    { name: 'tipo', type: 'select', options: unitTypes, required: true, access: { update: geral } },
     { name: 'cidade', type: 'text', access: { update: geral } },
     { name: 'estado', type: 'text', access: { update: geral } },
     { name: 'slug', type: 'text', required: true, unique: true, access: { update: geral } },
     { name: 'ordem', type: 'number', defaultValue: 0, access: { update: geral } },
     { ...activeField, access: { update: geral } },
+    { name: 'paginaPropria', type: 'checkbox', access: { update: geral } },
+    { name: 'referenciaHistorica', type: 'text', access: { update: geral } },
+    { name: 'representantes', type: 'json', access: { update: geral } },
+    { name: 'latitude', type: 'number', access: { update: geral } },
+    { name: 'longitude', type: 'number', access: { update: geral } },
+    { name: 'altNoUso', type: 'text', maxLength: 250 },
     { name: 'sobre', type: 'textarea' },
     { name: 'whatsapp', type: 'text' },
+    {
+      name: 'linkWhatsApp', type: 'text', virtual: true,
+      access: { create: () => false, update: () => false },
+      hooks: { afterRead: [({ siblingData }) => whatsappLink(siblingData?.whatsapp)] },
+    },
     { name: 'instagram', type: 'text' },
     { name: 'endereco', type: 'text' },
     { name: 'localizacao', type: 'text' },
