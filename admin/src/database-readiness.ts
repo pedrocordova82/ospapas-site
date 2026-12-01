@@ -31,6 +31,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         WHERE to_regclass('public.' || name) IS NULL
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('midias', 'operador_processamento', 'integer', false),
           ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
           ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
           ('regionais', 'pagina_propria', 'boolean', true), ('regionais', 'elegivel', 'boolean', true),
@@ -92,17 +93,40 @@ export async function assertDatabaseReady(client: DatabaseClient) {
             AND tgqual IS NULL AND tgattr::text = '' AND NOT tgisinternal
         )
       ) AND NOT EXISTS (
-        SELECT FROM (VALUES ('users','users_escopo'), ('users','users_unidade_elegivel'),
-          ('regionais','regionais_elegibilidade'), ('regionais','regionais_coordenadas'),
-          ('regionais','regionais_ordem_inteira')) AS expected(table_name, constraint_name)
+        SELECT FROM (VALUES
+          ('users', 'users_escopo', 'CHECK ((((perfil = ''geral''::enum_users_perfil) AND (regional_id IS NULL)) OR ((perfil = ''regional''::enum_users_perfil) AND (regional_id IS NOT NULL))))', NULL),
+          ('users', 'users_unidade_elegivel', 'FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)', 'regionais'),
+          ('regionais', 'regionais_elegibilidade', 'UNIQUE (id, elegivel)', NULL),
+          ('midias', 'midias_operador_processamento_fkey', 'FOREIGN KEY (operador_processamento) REFERENCES users(id)', 'users'),
+          ('regionais', 'regionais_coordenadas', NULL, NULL),
+          ('regionais', 'regionais_ordem_inteira', NULL, NULL)
+        ) AS expected(table_name, constraint_name, definition, target)
         WHERE NOT EXISTS (
-          SELECT FROM pg_constraint WHERE conrelid = to_regclass('public.' || expected.table_name)
-            AND conname = expected.constraint_name AND convalidated
+          SELECT FROM pg_constraint c WHERE c.conrelid = to_regclass('public.' || expected.table_name)
+            AND c.conname = expected.constraint_name AND c.convalidated AND NOT c.condeferrable
+            AND (expected.definition IS NULL OR pg_get_constraintdef(c.oid) = expected.definition)
+            AND (expected.target IS NULL OR c.confrelid = to_regclass('public.' || expected.target))
+        )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('users', 'unidade_elegivel', 'true'),
+          ('regionais', 'elegivel', '(tipo <> ''subsede_representativa''::enum_regionais_tipo)')
+        ) AS expected(table_name, column_name, expression)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_attribute a JOIN pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+          WHERE a.attrelid = to_regclass('public.' || expected.table_name)
+            AND a.attname = expected.column_name AND a.attgenerated = 's'
+            AND pg_get_expr(d.adbin, d.adrelid) = expected.expression
         )
       ) AND EXISTS (
-        SELECT FROM pg_index WHERE indexrelid = to_regclass('public.regionais_sede_nacional')
-          AND indrelid = to_regclass('public.regionais') AND indisunique AND indisvalid
-          AND pg_get_expr(indpred, indrelid) = '(tipo = ''sede''::enum_regionais_tipo)'
+        SELECT FROM pg_index i JOIN pg_class idx ON idx.oid = i.indexrelid
+        JOIN pg_am am ON am.oid = idx.relam
+        WHERE i.indexrelid = to_regclass('public.regionais_sede_nacional')
+          AND i.indrelid = to_regclass('public.regionais') AND am.amname = 'btree'
+          AND i.indisunique AND i.indimmediate AND i.indisvalid AND i.indisready AND i.indislive
+          AND i.indnatts = 1 AND i.indnkeyatts = 1
+          AND pg_get_indexdef(i.indexrelid, 1, true) = 'tipo'
+          AND pg_get_expr(i.indpred, i.indrelid) = '(tipo = ''sede''::enum_regionais_tipo)'
       ) AND EXISTS (
         SELECT FROM pg_catalog.pg_index i
         JOIN pg_catalog.pg_class idx ON idx.oid = i.indexrelid

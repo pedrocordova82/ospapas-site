@@ -1,3 +1,6 @@
+import { lockProcessingAuthority, processingAuthority } from './authorization.ts'
+import { publicationEnvironment } from '../publication/store.ts'
+import { securitySuspended } from '../security/coordination.ts'
 import { assertOperational, requireDirectConnection } from '../security/database.ts'
 import { mkdir, mkdtemp, readdir, rm, stat } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -90,6 +93,7 @@ export async function workOnce(payload: Payload) {
     locked = lock.acquired
     if (!locked) return
     await assertOperational(client)
+    if (await securitySuspended(client, publicationEnvironment())) return
     sharp.concurrency(1)
     sharp.cache({ memory: 32, files: 0, items: 10 })
     const root = temporaryRoot('worker')
@@ -114,25 +118,29 @@ export async function workOnce(payload: Payload) {
         continue
       }
     }
-    const { rows: exhausted } = await client.query<Media>(`
-      UPDATE midias SET fase = 'falhou', erro = 'limite'
-      WHERE fase = 'processando' AND expira <= now() AND tentativa >= $1
+    const { rows: interrupted } = await client.query<Media>(`
+      UPDATE midias SET fase = CASE WHEN tentativa >= $1 THEN 'falhou'::enum_midias_fase
+        ELSE 'pendente'::enum_midias_fase END,
+        erro = CASE WHEN tentativa >= $1 THEN 'limite' END, expira = null
+      WHERE fase = 'processando' AND expira <= now() AND (tentativa >= $1 OR NOT ${processingAuthority})
       RETURNING *
     `, [limits.attempts])
-    for (const row of exhausted) await removeUncommitted(row)
+    for (const row of interrupted) await removeUncommitted(row)
     const { rows: [row] } = await client.query<Media & { anterior: string }>(`
       WITH next AS (
         SELECT id, fase AS anterior FROM midias
         WHERE (fase = 'pendente' OR (fase = 'processando' AND expira <= now()))
-          AND digest IS NOT NULL AND tentativa < $1
+          AND digest IS NOT NULL AND tentativa < $1 AND ${processingAuthority}
+          AND NOT EXISTS (SELECT FROM poc_security_intents WHERE ambiente = $2 AND estado = 'pendente')
           AND (regional_id IS NULL OR EXISTS (
-            SELECT FROM regionais WHERE id = midias.regional_id AND ativo AND elegivel
+            SELECT FROM regionais WHERE id = midias.regional_id AND ativo
           ))
         ORDER BY id LIMIT 1 FOR UPDATE SKIP LOCKED
       )
-      UPDATE midias SET fase = 'processando', tentativa = tentativa + 1, expira = now() + interval '4 minutes'
+      UPDATE midias SET fase = 'processando', tentativa = tentativa + 1, expira = now() + interval '4 minutes',
+        operador_processamento = coalesce(operador_processamento, operador::integer)
       FROM next WHERE midias.id = next.id RETURNING midias.*, next.anterior
-    `, [limits.attempts])
+    `, [limits.attempts, publicationEnvironment()])
     if (!row) return
     if (row.anterior === 'processando') await removeUncommitted({ ...row, tentativa: Number(row.tentativa) - 1 })
     const dir = await mkdtemp(join(root, 'tentativa-'))
@@ -149,15 +157,35 @@ export async function workOnce(payload: Payload) {
     } finally {
       await rm(dir, { force: true, recursive: true })
     }
-    const finished = await client.query(`
-      UPDATE midias SET fase = 'pronta', erro = null, expira = null, otimizado = $3, miniatura = $4, poster = $5,
-        largura = $6, altura = $7, duracao = $8, updated_at = now()
-      WHERE id = $1 AND fase = 'processando' AND tentativa = $2
-        AND (regional_id IS NULL OR EXISTS (
-          SELECT FROM regionais WHERE id = midias.regional_id AND ativo AND elegivel FOR SHARE
-        ))
-    `, [row.id, row.tentativa, result.optimized, result.thumbnail, result.poster, result.width, result.height, result.duration])
-    if (!finished.rowCount) {
+    let finished = false
+    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
+    try {
+      await assertOperational(client)
+      if (await lockProcessingAuthority(client, row)) {
+        const write = await client.query(`
+          UPDATE midias SET fase = 'pronta', erro = null, expira = null, otimizado = $3, miniatura = $4, poster = $5,
+            largura = $6, altura = $7, duracao = $8, updated_at = now()
+          WHERE id = $1 AND fase = 'processando' AND tentativa = $2
+            AND regional_id IS NOT DISTINCT FROM $9::integer
+            AND operador_processamento = $10
+        `, [row.id, row.tentativa, result.optimized, result.thumbnail, result.poster, result.width,
+          result.height, result.duration, row.regional_id, row.operador_processamento])
+        finished = Boolean(write.rowCount)
+      } else {
+        await client.query(`
+          UPDATE midias SET fase = CASE WHEN tentativa < $3 THEN 'pendente'::enum_midias_fase
+            ELSE 'falhou'::enum_midias_fase END, expira = null,
+            erro = CASE WHEN tentativa < $3 THEN null ELSE 'limite' END, updated_at = now()
+          WHERE id = $1 AND fase = 'processando' AND tentativa = $2
+        `, [row.id, row.tentativa, limits.attempts])
+      }
+      await client.query('COMMIT')
+    } catch (error) {
+      // Em commit incerto, manter objetos para que uma referência confirmada não seja apagada.
+      await client.query('ROLLBACK').catch(() => undefined)
+      throw error
+    }
+    if (!finished) {
       await removeUncommitted(row)
       return
     }

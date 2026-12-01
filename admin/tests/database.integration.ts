@@ -233,6 +233,43 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
   await startup(source)
 })
 
+test('prontidão recusa definições organizacionais incompatíveis com os nomes esperados', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'organization-')))
+  const index = "CREATE UNIQUE INDEX regionais_sede_nacional ON regionais (tipo) WHERE tipo = 'sede'"
+  const fk = 'ALTER TABLE users ADD CONSTRAINT users_unidade_elegivel FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)'
+  const dropFK = 'ALTER TABLE users DROP CONSTRAINT users_unidade_elegivel;'
+  const dropUnique = 'ALTER TABLE regionais DROP CONSTRAINT regionais_elegibilidade;'
+  const dropCheck = 'ALTER TABLE users DROP CONSTRAINT users_escopo;'
+  const cases = [
+    [index.replace('(tipo)', '(id)'), index],
+    [index.replace("= 'sede'", "= 'regional'"), index],
+    [index.replace('UNIQUE ', ''), index],
+  ].map(([change, restore]) =>
+    ['DROP INDEX regionais_sede_nacional; ' + change, 'DROP INDEX regionais_sede_nacional; ' + restore])
+  cases.push(
+    ["ALTER TABLE regionais ALTER COLUMN elegivel SET EXPRESSION AS (tipo <> 'sede')",
+      "ALTER TABLE regionais ALTER COLUMN elegivel SET EXPRESSION AS (tipo <> 'subsede_representativa')"],
+    ['ALTER TABLE users ALTER COLUMN unidade_elegivel SET EXPRESSION AS (false)',
+      'ALTER TABLE users ALTER COLUMN unidade_elegivel SET EXPRESSION AS (true)'],
+    [dropFK + ' ALTER TABLE users ADD CONSTRAINT users_unidade_elegivel FOREIGN KEY (regional_id) REFERENCES regionais(id)',
+      dropFK + fk],
+    [dropFK + dropUnique + ' ALTER TABLE regionais ADD CONSTRAINT regionais_elegibilidade UNIQUE (elegivel, id); ' + fk,
+      dropFK + dropUnique + ' ALTER TABLE regionais ADD CONSTRAINT regionais_elegibilidade UNIQUE (id, elegivel); ' + fk],
+    [dropCheck + ' ALTER TABLE users ADD CONSTRAINT users_escopo CHECK (true)',
+      dropCheck + " ALTER TABLE users ADD CONSTRAINT users_escopo CHECK ((perfil = 'geral' AND regional_id IS NULL) OR (perfil = 'regional' AND regional_id IS NOT NULL))"],
+  )
+
+  for (const [alter, restore] of cases) {
+    await query(run, alter)
+    try {
+      await assert.rejects(startup(source), /estruturas e migrações exigidas/, alter)
+    } finally {
+      await query(run, restore)
+    }
+    await startup(source)
+  }
+})
+
 test('provas e testemunhos são vinculados à intenção observada, alvo e transação', async () => {
   const pool = mediaPool(payload)
   const operation = randomUUID()

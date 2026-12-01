@@ -141,9 +141,9 @@ async function operator(regional?: Doc) {
   return { id, session: await signIn(email, password), signIn: () => signIn(email, password) }
 }
 
-async function asset(user: Session, tipo: 'imagem' | 'video', bytes: Buffer): Promise<Asset> {
+async function asset(user: Session, tipo: 'imagem' | 'video', bytes: Buffer, regional?: number): Promise<Asset> {
   const reservation = await json<Asset>(await api('midias/reserva', user, 'POST', {
-    arquivo: tipo === 'imagem' ? 'imagem-ficticia.png' : 'video-ficticio.mp4', tipo, tamanho: bytes.length,
+    arquivo: tipo === 'imagem' ? 'imagem-ficticia.png' : 'video-ficticio.mp4', tipo, tamanho: bytes.length, ...(regional === undefined ? {} : { regional }),
   }), 201)
   await expect(await api(`midias/${reservation.uuid}/envio`, user, 'PUT', bytes), 202)
   await workOnce(payload)
@@ -653,6 +653,54 @@ test('publicação valida rascunhos e bloqueia projeção v1 sem página própri
   assert.equal((await storedJob(job)).erro, 'unidade_invalida')
   assert.deepEqual(await metadata(), previous)
   await write(`regionais/${rjUnit.id}`, geral, { paginaPropria: true }, true)
+})
+
+test('Geral publica página própria representativa com capa e alt revalidados', async () => {
+  const unit = await write('regionais', geral, {
+    nome: 'Representação com página', tipo: 'subsede_representativa', slug: 'pub-representacao-com-pagina', paginaPropria: true,
+  })
+  const publishUnit = publication(selected('sedes', unit))
+  const refusal = async (message: RegExp) => {
+    const response = await expect(await request(publishUnit, geral), 409)
+    assert.match((await response.json()).errors[0].message, message)
+  }
+  const png = await sharp({ create: { width: 32, height: 24, channels: 3, background: 'olive' } }).png().toBuffer()
+  const image = await asset(geral, 'imagem', png, unit.id)
+  const path = `regionais/${unit.id}`
+  await write(path, geral, { sobre: 'Descrição da representação' }, true)
+  await refusal(/descrição e capa/i)
+  await write(path, geral, { sobre: '', capaMidia: image.id }, true)
+  await refusal(/descrição e capa/i)
+  await write(path, geral, { sobre: 'Descrição da representação' }, true)
+
+  await expect(await api(`midias/${image.uuid}/publicar`, geral, 'POST', { alt: '---' }), 400)
+  await refusal(/capa deve estar aprovada/i)
+  const standard = 'Retângulo verde-oliva'
+  await expect(await api(`midias/${image.uuid}/publicar`, geral, 'POST', { alt: standard }), 200)
+  await enqueue(publishUnit)
+  await run()
+  const projected = async () => (await load()).snapshot.sedes.find(row => row.slug === unit.slug)
+  assert.equal((await projected())?.tipo, 'subsede_representativa')
+  assert.equal((await projected())?.capa?.alt, standard)
+
+  await write(path, geral, { altNoUso: ' --- ' }, true)
+  await refusal(/texto alternativo descritivo/i)
+  const contextual = 'Identificação visual da representação fictícia'
+  await write(path, geral, { altNoUso: contextual }, true)
+  await enqueue(publishUnit)
+  await run()
+  assert.equal((await projected())?.capa?.alt, contextual)
+
+  const previous = await metadata()
+  const pending = await enqueue(publishUnit)
+  const result = await publishOnce(payload, 'dev', {
+    beforeActivate: async () => {
+      await expect(await api(`midias/${image.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
+    },
+  })
+  assert.equal(result?.status, 'falhou')
+  assert.equal((await storedJob(pending)).erro, 'midia_invalida')
+  await assertReleasePreserved(previous)
 })
 
 test('Consumidor independente mantém leitura durante queda administrativa e rejeita manifestos inválidos', async () => {
