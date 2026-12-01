@@ -63,5 +63,14 @@ export async function publicationRefusal(
     }
     if (owner !== record.unidade || source.ativo !== Boolean(record.dado) ||
         (section === 'agenda' && source.status !== 'published')) return 'registro_alterado'
+    if (!record.dado) continue
+    if (section === 'membros' || section === 'diretoria') return 'contrato_publico_incompativel'
+    if (section === 'sedes') {
+      const { rows } = await client.query(`
+        SELECT m.ativo FROM regionais_representantes r JOIN membros m ON m.id = r.membro_id
+        WHERE r._parent_id = $1 ORDER BY m.id ${lock ? 'FOR SHARE OF m' : ''}
+      `, [record.sourceId])
+      if (rows.some(member => member.ativo !== true)) return 'representante_inativo'
+    }
   }
 }

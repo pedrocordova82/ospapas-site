@@ -69,13 +69,6 @@ export const validateUnit: CollectionBeforeChangeHook = ({ data, originalDoc, op
       invalid('Informe um usuário ou link de perfil válido do Instagram.')
     }
   }
-  if (data.representantes != null) {
-    if (!Array.isArray(data.representantes) || !data.representantes.every((item: unknown) =>
-      item != null && typeof item === 'object' && !Array.isArray(item) &&
-      Object.keys(item).length === 1 && 'referenciaHistorica' in item &&
-      typeof item.referenciaHistorica === 'string' && item.referenciaHistorica.trim() &&
-      item.referenciaHistorica.length <= 250)) invalid('Informe apenas referências textuais de representantes.')
-  }
   return data
 }
 
@@ -98,6 +91,8 @@ export function organizationConflict(error: unknown): string | undefined {
   if ('constraint' in error) {
     if (error.constraint === 'regionais_sede_nacional') return 'Já existe uma Sede Nacional.'
     if (error.constraint === 'users_unidade_elegivel') return 'Revise as atribuições a uma unidade elegível.'
+    if (error.constraint === 'representantes_mesma_unidade') return 'Resolva os vínculos de representação antes de transferir o membro.'
+    if (error.constraint === 'patente_ativa') return 'Informe uma patente ativa.'
     if (error.constraint === 'users_escopo') return 'A unidade atribuída é incompatível com o perfil.'
   }
   if ('cause' in error) return organizationConflict(error.cause)

@@ -7,6 +7,7 @@ import { actor, canUsePanel, deny, geral, limitToRegion, protectFields, rejectNe
 import { sql } from '@payloadcms/db-postgres'
 import { session } from '../security/database.ts'
 import { unitTypes, validateUnit, whatsappLink } from './organization.ts'
+import { altField, auditRepresentatives, orderField, patentes, rankField, validatePerson, validateRepresentatives } from './people.ts'
 import { checkUnit } from '../security/controls.ts'
 
 const denyDelete = () => false
@@ -137,7 +138,7 @@ const regionais: CollectionConfig = {
       const id = 'id' in args ? relationID(args.id) : undefined
       await protectFields('regionais', { req, id, data: args.data }, editableRegionFields, unitIdentityFields)
     }
-  }], beforeChange: [validateUnit, validateCover] },
+  }], beforeChange: [validateUnit, validateCover, validateRepresentatives], afterChange: [auditRepresentatives] },
   fields: [
     { name: 'nome', type: 'text', required: true, access: { update: geral } },
     { name: 'tipo', type: 'select', options: unitTypes, required: true, access: { update: geral } },
@@ -148,10 +149,15 @@ const regionais: CollectionConfig = {
     { ...activeField, access: { update: geral } },
     { name: 'paginaPropria', type: 'checkbox', access: { update: geral } },
     { name: 'referenciaHistorica', type: 'text', access: { update: geral } },
-    { name: 'representantes', type: 'json', access: { update: geral } },
+    {
+      name: 'representantes', type: 'array', access: { update: geral }, fields: [
+        { name: 'membro', type: 'relationship', relationTo: 'membros', maxDepth: 0 },
+        { name: 'referenciaHistorica', type: 'text', maxLength: 250 },
+      ],
+    },
     { name: 'latitude', type: 'number', access: { update: geral } },
     { name: 'longitude', type: 'number', access: { update: geral } },
-    { name: 'altNoUso', type: 'text', maxLength: 250 },
+    altField,
     { name: 'sobre', type: 'textarea' },
     { name: 'whatsapp', type: 'text' },
     {
@@ -222,7 +228,20 @@ function regionalContent(slug: string, plural: string, fields: Field[] = []): Co
   }
 }
 
-const membros = regionalContent('membros', 'Membros', [{ name: 'patente', type: 'text' }])
+const memberBase = regionalContent('membros', 'Membros', [
+  rankField,
+  { name: 'patenteLegada', type: 'text', access: { create: () => false, update: () => false } },
+  { name: 'cargo', type: 'text' },
+  { name: 'fotoMidia', type: 'relationship', relationTo: 'midias', label: 'Fotografia', maxDepth: 0 },
+  altField, orderField,
+])
+const membros: CollectionConfig = {
+  ...memberBase,
+  defaultSort: ['ordem', 'id'],
+  fields: memberBase.fields.map(field => 'name' in field && field.name === 'titulo'
+    ? { ...field, label: 'Nome ou apelido' } : field),
+  hooks: { ...memberBase.hooks, beforeChange: [ownership, validatePerson] },
+}
 const restoreAgenda: CollectionBeforeOperationHook = async ({ operation, args, req }) => {
   if (operation !== 'restoreVersion') return
   if (!actor(req)) deny()
@@ -284,13 +303,20 @@ const diretoria: CollectionConfig = {
   labels: { singular: 'Diretor', plural: 'Diretoria Nacional' },
   admin: { useAsTitle: 'nomePublico' },
   access: { create: manageBoard, read: geral, update: manageBoard, delete: denyDelete },
-  hooks: { beforeChange: [validateCover] },
+  defaultSort: ['ordem', 'id'],
+  hooks: { beforeChange: [validatePerson] },
   fields: [
     { name: 'nomePublico', type: 'text', label: 'Nome público', required: true },
     { name: 'membro', type: 'relationship', relationTo: 'membros', maxDepth: 0 },
-    coverField,
+    { name: 'cargo', type: 'text' },
+    rankField,
+    regionalField(),
+    { name: 'reaproveitarMembro', type: 'number', virtual: true, admin: { hidden: true } },
+    { name: 'reaproveitadoDe', type: 'relationship', relationTo: 'membros', maxDepth: 0,
+      access: { create: () => false, update: () => false } },
+    coverField, altField, orderField,
     activeField,
   ],
 }
 
-export const collections = [users, regionais, membros, agenda, eventos, diretoria]
+export const collections = [users, regionais, membros, agenda, eventos, diretoria, patentes]

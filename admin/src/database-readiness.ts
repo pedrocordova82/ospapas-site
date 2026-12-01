@@ -25,18 +25,27 @@ export async function assertDatabaseReady(client: DatabaseClient) {
     const { rows: [structure] } = await client.query<{ valid: boolean }>(`
       SELECT NOT EXISTS (
         SELECT FROM unnest(ARRAY['users_sessions', 'users', 'regionais', 'membros', 'agenda', '_agenda_v',
-          'eventos', 'diretoria', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'eventos', 'diretoria', 'patentes', 'regionais_representantes', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('membros', 'patente_id', 'integer', false), ('membros', 'foto_midia_id', 'integer', false),
+          ('membros', 'patente_legada', 'character varying', false), ('membros', 'alt_no_uso', 'character varying', false), ('membros', 'ordem', 'integer', false),
+          ('diretoria', 'alt_no_uso', 'character varying', false), ('diretoria', 'ordem', 'integer', false),
+          ('diretoria', 'cargo', 'character varying', false), ('membros', 'cargo', 'character varying', false),
+          ('regionais_representantes', '_order', 'integer', true), ('regionais_representantes', 'referencia_historica', 'character varying', false),
+          ('diretoria', 'patente_id', 'integer', false), ('diretoria', 'reaproveitado_de_id', 'integer', false),
+          ('regionais_representantes', 'membro_id', 'integer', false), ('regionais_representantes', '_parent_id', 'integer', true),
+          ('patentes', 'codigo', 'character varying', true), ('patentes', 'ordem', 'integer', true),
+          ('patentes', 'ativo', 'boolean', true), ('patentes', 'nome', 'character varying', true),
           ('midias', 'operador_processamento', 'integer', false),
           ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
           ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
           ('regionais', 'pagina_propria', 'boolean', true), ('regionais', 'elegivel', 'boolean', true),
           ('regionais', 'referencia_historica', 'character varying', false),
-          ('regionais', 'representantes', 'jsonb', false), ('regionais', 'alt_no_uso', 'character varying', false),
+          ('regionais', 'representantes_legados', 'jsonb', false), ('regionais', 'alt_no_uso', 'character varying', false),
           ('regionais', 'latitude', 'numeric', false), ('regionais', 'longitude', 'numeric', false),
           ('poc_audit', 'id', 'uuid', true), ('poc_audit', 'instante', 'timestamp with time zone', true),
           ('poc_audit', 'operador', 'integer', false), ('poc_audit', 'processo', 'text', false),
@@ -71,12 +80,16 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('membros', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('midias', 'poc_security_no_removal', 'poc_require_security_barrier', 42, NULL),
           ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo,nome,criado_por_id'),
-          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,representantes,referencia_historica'),
-          ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id'),
+          ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,referencia_historica'),
+          ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,patente_id,cargo,foto_midia_id,ordem,titulo,alt_no_uso'),
           ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
           ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id'),
           ('eventos', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,compromisso_id,capa_midia_id,video_midia_id'),
-          ('diretoria', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,membro_id,capa_midia_id'),
+          ('diretoria', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,membro_id,capa_midia_id,cargo,patente_id,regional_id,reaproveitado_de_id,ordem,nome_publico,alt_no_uso'),
+          ('patentes', 'poc_audit', 'poc_audit_mutation', 21, 'codigo,nome,ordem,ativo'),
+          ('patentes', 'poc_patente', 'poc_validar_patente', 19, NULL),
+          ('membros', 'poc_patente', 'poc_validar_patente', 23, NULL),
+          ('diretoria', 'poc_patente', 'poc_validar_patente', 23, NULL),
           ('publicacoes', 'poc_audit', 'poc_audit_mutation', 21, 'estado,tentativas,erro'),
           ('poc_audit', 'poc_keep_audit', 'poc_keep_audit', 58, NULL)
         ) AS expected(table_name, trigger_name, function_name, event_mask, args)
@@ -94,6 +107,16 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         )
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('patentes', 'patentes_codigo_key', 'UNIQUE (codigo)', NULL),
+          ('membros', 'membros_id_regional', 'UNIQUE (id, regional_id)', NULL),
+          ('membros', 'membros_patente_id_fkey', 'FOREIGN KEY (patente_id) REFERENCES patentes(id)', 'patentes'),
+          ('membros', 'membros_foto_midia_id_fkey', 'FOREIGN KEY (foto_midia_id) REFERENCES midias(id)', 'midias'),
+          ('diretoria', 'diretoria_patente_id_fkey', 'FOREIGN KEY (patente_id) REFERENCES patentes(id)', 'patentes'),
+          ('diretoria', 'diretoria_reaproveitado_de_id_fkey', 'FOREIGN KEY (reaproveitado_de_id) REFERENCES membros(id)', 'membros'),
+          ('regionais_representantes', 'representantes_mesma_unidade', 'FOREIGN KEY (membro_id, _parent_id) REFERENCES membros(id, regional_id)', 'membros'),
+          ('regionais_representantes', 'representantes_origem', 'CHECK ((((membro_id IS NOT NULL) AND (referencia_historica IS NULL)) OR ((membro_id IS NULL) AND (NULLIF(btrim((referencia_historica)::text), ''''::text) IS NOT NULL))))', NULL),
+          ('regionais_representantes', 'regionais_representantes__parent_id_fkey', 'FOREIGN KEY (_parent_id) REFERENCES regionais(id) ON DELETE CASCADE', 'regionais'),
+          ('diretoria', 'diretoria_regional_id_fkey', 'FOREIGN KEY (regional_id) REFERENCES regionais(id)', 'regionais'),
           ('users', 'users_escopo', 'CHECK ((((perfil = ''geral''::enum_users_perfil) AND (regional_id IS NULL)) OR ((perfil = ''regional''::enum_users_perfil) AND (regional_id IS NOT NULL))))', NULL),
           ('users', 'users_unidade_elegivel', 'FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)', 'regionais'),
           ('regionais', 'regionais_elegibilidade', 'UNIQUE (id, elegivel)', NULL),
@@ -143,7 +166,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_security_witness(text,text)', true), ('poc_security_arm_mac(jsonb)', true),
           ('poc_security_assert_key(text,text)', true), ('poc_security_lock_intent(uuid,text)', true),
           ('poc_lock_backup()', true), ('poc_require_security_barrier()', true),
-          ('poc_audit_mutation()', false), ('poc_keep_audit()', false)
+          ('poc_validar_patente()', false), ('poc_audit_mutation()', false), ('poc_keep_audit()', false)
         ) AS expected(signature, privileged)
         WHERE NOT EXISTS (
           SELECT FROM pg_catalog.pg_proc p
@@ -179,6 +202,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         OR has_database_privilege(r.oid, current_database(), 'CREATE, TEMP')
         OR has_schema_privilege(r.oid, 'ospapas_private', 'USAGE')
         OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET')
+        OR has_table_privilege(r.oid, 'public.patentes', 'DELETE, TRUNCATE, TRIGGER')
         OR has_table_privilege(r.oid, 'public.poc_audit', 'UPDATE, DELETE, TRUNCATE, TRIGGER')
         OR EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
         OR EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND m.admin_option)

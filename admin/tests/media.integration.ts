@@ -430,7 +430,7 @@ test('Pôster validado e publicado por outra conta da mesma unidade permite publ
 test('Capas estrangeiras são recusadas e rastros publicado, rascunho e versão protegem objetos', async () => {
   await status(await api(`regionais/${dfUnit.id}`, df, 'PATCH', { capaMidia: foreign.id }), [403])
   await status(await api('eventos', df, 'POST', { titulo: 'Vínculo inválido', capaMidia: foreign.id }), [403])
-  await status(await api('diretoria', geral, 'POST', { nomePublico: 'Nome fictício', capaMidia: image.id }), [403])
+  await status(await api('diretoria', geral, 'POST', { cargo: 'Diretor fictício', ordem: 0, nomePublico: 'Nome fictício', capaMidia: image.id }), [403])
   await status(await api('agenda', df, 'POST', { titulo: 'Mídia em rascunho', _status: 'published', capaMidia: image.id }), [403])
   await status(await api(`midias/${image.uuid}/publicar`, df, 'POST', { alt: 'Retângulo laranja vertical fictício' }), [200])
   const agenda = await write('agenda', df, { titulo: 'Agenda com mídia fictícia', _status: 'published', capaMidia: image.id })

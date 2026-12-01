@@ -2,6 +2,9 @@ import { createHmac } from 'node:crypto'
 import { APIError, type PayloadRequest } from 'payload'
 import { actor, deny, relationID } from '../access/policies.ts'
 import { unitPublicationIssue } from '../access/organization.ts'
+import { peopleRequireNewContract, personPublicationIssue } from '../access/people.ts'
+import { sql } from '@payloadcms/db-postgres'
+import { session } from '../security/database.ts'
 import { eligiblePoster } from '../media/approval.ts'
 import type { Rows, Section } from './contract.ts'
 
@@ -59,7 +62,7 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
     overrideAccess: false, req, disableErrors: true, ...(colecao === 'agenda' ? { draft: false } : {}),
   })
   if (!doc) deny('Registro fora do escopo de publicação.')
-  const unidade = colecao === 'sedes' ? id : relationID(doc.regional)
+  const unidade = colecao === 'sedes' ? id : colecao === 'diretoria' ? undefined : relationID(doc.regional)
   if (user.perfil === 'regional' && (colecao === 'diretoria' || unidade !== relationID(user.regional))) deny()
   if (colecao === 'agenda' && doc._status !== 'published') {
     throw new APIError('A Agenda deve ser aprovada no CMS antes da geração pública.', 409)
@@ -67,10 +70,21 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
   const publicId = stableID(colecao, id)
   if (doc.ativo !== true) return { colecao, id: publicId, sourceId: id, dado: null, unidade }
 
+  if (colecao === 'membros' || colecao === 'diretoria') {
+    const issue = await personPublicationIssue(req, colecao, doc)
+    throw new APIError(issue ?? peopleRequireNewContract, 409)
+  }
   const capa = relationID(doc.capaMidia)
   if (colecao === 'sedes') {
     const issue = unitPublicationIssue(doc, capa)
     if (issue) throw new APIError(issue, 409)
+    const trx = await session(req)
+    if (!trx) throw new APIError('Validação exige transação.', 409)
+    const { rows } = await trx.execute(sql`
+      SELECT m.id FROM regionais_representantes r JOIN membros m ON m.id = r.membro_id
+      WHERE r._parent_id = ${id} AND NOT m.ativo
+    `)
+    if (rows.length) throw new APIError('Regularize os representantes inativos antes de publicar.', 409)
   }
   const altCapa = colecao === 'sedes' && typeof doc.altNoUso === 'string' ? doc.altNoUso.trim() || undefined : undefined
   const regional = colecao === 'sedes' || !unidade ? null : stableID('sedes', unidade)
@@ -78,9 +92,6 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
   const text = (field: string) => typeof doc[field] === 'string' ? doc[field] as string : ''
   let dado: Rows[Section]
   switch (colecao) {
-    case 'diretoria':
-      dado = { ...identity, nome: text('nomePublico') }
-      break
     case 'sedes':
       dado = {
         ...identity, nome: text('nome'), slug: text('slug'), tipo: text('tipo'),
@@ -88,9 +99,6 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
         instagram: text('instagram'), endereco: text('endereco'),
         localizacao: cleanURL(text('localizacao')), ordem: Number(doc.ordem ?? 0),
       }
-      break
-    case 'membros':
-      dado = { ...identity, nome: text('titulo'), patente: text('patente') }
       break
     default:
       dado = { ...identity, titulo: text('titulo') }

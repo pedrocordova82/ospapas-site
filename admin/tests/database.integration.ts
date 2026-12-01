@@ -85,7 +85,7 @@ test('migrações concorrentes em base vazia registram uma execução por versã
     (SELECT count(*)::integer FROM pg_trigger WHERE tgname IN
       ('poc_security_barrier','poc_security_no_removal','poc_keep_audit','poc_audit')) AS triggers,
     to_regclass('public.poc_security_pending') IS NOT NULL AS indice`)
-  assert.deepEqual(schema, { triggers: 17, indice: true })
+  assert.deepEqual(schema, { triggers: 18, indice: true })
 })
 
 test('papel normal escreve conteúdo e acrescenta auditoria, e reexecução preserva o dado', async () => {
@@ -110,7 +110,7 @@ test('privilégios reais do runtime recusam DDL, remoção, alteração de prova
   for (const statement of [
     'CREATE TABLE public.fixture_ddl (id integer)', 'CREATE TEMP TABLE fixture_ddl (id integer)',
     'ALTER TABLE public.users DISABLE TRIGGER poc_security_barrier', 'DROP TABLE public.poc_security_effects',
-    'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
+    'DELETE FROM public.patentes', 'TRUNCATE public.patentes', 'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
     'UPDATE public.poc_security_intents SET estado = estado', 'DELETE FROM public.poc_security_effects',
     'UPDATE public.poc_recovery_guard SET bloqueado = FALSE', 'DELETE FROM public.payload_migrations',
     'SELECT * FROM ospapas_private.coordination_key',
@@ -220,6 +220,14 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
       'ALTER FUNCTION poc_security_witness(text,text) SECURITY DEFINER'],
     ['ALTER TABLE midias ENABLE REPLICA TRIGGER poc_security_barrier',
       'ALTER TABLE midias ENABLE TRIGGER poc_security_barrier'],
+    [`CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem')`,
+      `CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem','titulo','alt_no_uso')`],
+    ['ALTER TABLE membros ENABLE REPLICA TRIGGER poc_patente',
+      'ALTER TABLE membros ENABLE TRIGGER poc_patente'],
+    ['ALTER TABLE regionais_representantes DROP CONSTRAINT representantes_mesma_unidade; ALTER TABLE regionais_representantes ADD CONSTRAINT representantes_mesma_unidade FOREIGN KEY (membro_id) REFERENCES membros(id)',
+      'ALTER TABLE regionais_representantes DROP CONSTRAINT representantes_mesma_unidade; ALTER TABLE regionais_representantes ADD CONSTRAINT representantes_mesma_unidade FOREIGN KEY (membro_id, _parent_id) REFERENCES membros(id, regional_id)'],
   ]
   for (const [alter, restore] of cases) {
     await query(run, alter)
@@ -369,4 +377,60 @@ test('evolução da base 04B mantém IDs, vínculos e metadados desconhecidos', 
     (u.nome IS NULL AND u.criado_por_id IS NULL AND u.ultimo_acesso_em IS NULL AND r.pagina_propria)
     FROM users u JOIN regionais r ON u.regional_id = r.id WHERE u.id = 42 AND r.id = 31
       AND r.slug = 'legado-organizacional'`), 't')
+})
+
+test('desativação de patente concorrente impede nova atribuição e preserva vínculo anterior', async () => {
+  const pool = mediaPool(payload)
+  const { rows: [unit] } = await pool.query("SELECT id FROM regionais WHERE slug = 'unidade-migrada'")
+  const previous = await pool.query("INSERT INTO membros (titulo,regional_id,patente_id,ordem) VALUES ('Existente',$1,5,0) RETURNING id", [unit.id])
+  const control = await pool.connect()
+  try {
+    await control.query('BEGIN')
+    await control.query('UPDATE patentes SET ativo = false WHERE id = 5')
+    const requested = pool.query("INSERT INTO membros (titulo,regional_id,patente_id,ordem) VALUES ('Concorrente',$1,5,1)", [unit.id])
+    const check = assert.rejects(requested, { code: '23514', constraint: 'patente_ativa' })
+    await control.query('COMMIT')
+    await check
+    await pool.query("UPDATE membros SET titulo = 'Edição histórica' WHERE id = $1", [previous.rows[0].id])
+    assert.equal((await pool.query('SELECT patente_id FROM membros WHERE id = $1', [previous.rows[0].id])).rows[0].patente_id, 5)
+    await pool.query('UPDATE patentes SET ativo = true WHERE id = 5')
+  } finally {
+    await control.query('ROLLBACK').catch(() => undefined)
+    control.release()
+  }
+})
+
+test('evolução da base 04C.02 reconcilia apenas patentes inequívocas e preserva as referências textuais', async () => {
+  const { runtime, migrator } = await fixture('upgrade_pessoas')
+  await exec(process.execPath, ['--input-type=module', '-e', `
+    const { getPayload } = await import('payload')
+    const { createConfig } = await import('./src/payload.config.ts')
+    const { adminConfig } = await import('./src/config.ts')
+    const { migrations } = await import('./src/migrations/index.ts')
+    const config = createConfig({ ...adminConfig(), database: new URL(process.env.DATABASE_MIGRATION_URL) })
+    const payload = await getPayload({ config, disableOnInit: true })
+    await payload.db.migrate({ migrations: migrations.slice(0, 7) })
+    await payload.destroy()
+    await payload.db.pool.end()
+  `], { cwd: root, timeout: 25_000, env: {
+    ...process.env, DATABASE_URL: runtime.href, DATABASE_MIGRATION_URL: migrator.href,
+  } })
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'legacy-people-')))
+  await query(run, `
+    INSERT INTO regionais (id,nome,tipo,slug,pagina_propria,representantes)
+      VALUES (51,'Unidade anterior','regional','unidade-anterior',true,'[{"referenciaHistorica":"Nome histórico"}]');
+    INSERT INTO membros (id,titulo,regional_id,patente) VALUES
+      (61,'Conhecido',51,' Bispa '), (62,'Ambíguo',51,'Diretora - Cardeal'), (63,'Desconhecido',51,NULL);
+    INSERT INTO diretoria (id,nome_publico,membro_id) VALUES (71,'Diretoria existente',61);
+  `)
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, `SELECT count(*) FROM membros m LEFT JOIN patentes p ON p.id = m.patente_id
+    WHERE m.regional_id = 51 AND (
+      (m.id = 61 AND m.patente_legada = ' Bispa ' AND p.codigo = 'bispa') OR
+      (m.id = 62 AND m.patente_legada = 'Diretora - Cardeal' AND m.patente_id IS NULL) OR
+      (m.id = 63 AND m.patente_legada IS NULL AND m.patente_id IS NULL)
+    )`), '3')
+  assert.equal(await query(run, "SELECT referencia_historica FROM regionais_representantes WHERE _parent_id = 51"), 'Nome histórico')
+  assert.equal(await query(run, 'SELECT membro_id FROM diretoria WHERE id = 71'), '61')
 })

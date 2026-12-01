@@ -21,7 +21,8 @@ import { closeStorage, prepareStorage, storage } from '../src/media/storage.ts'
 import { publicObject } from '../src/publication/consumer.ts'
 import { readRevocations, recoveryRevocations } from '../src/publication/journal.ts'
 import { assertLatestEvidence } from '../src/publication/evidence.ts'
-import { stableID } from '../src/publication/projection.ts'
+import { seedLegacyPeople } from './legacy-people-fixture.ts'
+import { readSnapshot } from '../src/publication/releases.ts'
 import { manifestKey, ReleaseStore } from '../src/publication/store.ts'
 import { publishOnce } from '../src/publication/worker.ts'
 import { coordinateSQL, reconcileSecurity } from '../src/security/coordination.ts'
@@ -44,6 +45,7 @@ let general: string
 let regional: string
 let author: Doc
 let member: Doc
+let legacyPeople: Awaited<ReturnType<typeof seedLegacyPeople>>
 let records: RecordSelection[]
 let captured: Awaited<ReturnType<typeof backup>>
 
@@ -135,8 +137,9 @@ before(async () => {
   await workOnce(payload)
   await request(`midias/${cover.uuid}/publicar`, 200, regional, { alt: 'Quadrado roxo fictício' })
   await request(`regionais/${sede.id}`, 200, regional, { sobre: 'Unidade de teste', capaMidia: cover.id }, 'PATCH')
-  member = (await request<{ doc: Doc }>('membros', 201, regional, { titulo: 'Membro fictício de consistência' })).doc
-  records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'membros', id: member.id }]
+  member = (await request<{ doc: Doc }>('membros', 201, regional, { patente: 2, ordem: 0, titulo: 'Membro fictício de consistência' })).doc
+  const event = (await request<{ doc: Doc }>('eventos', 201, regional, { titulo: 'Evento de consistência' })).doc
+  records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'eventos', id: event.id }]
 })
 
 after(async () => {
@@ -228,6 +231,10 @@ test('Primeira ativação vencedora com resposta perdida é reconciliada sem alt
   assert.deepEqual(await store.pointer(), active)
   assert.equal((await state(job)).estado, 'publicado')
   assert.deepEqual(await store.initialize(), active)
+  const board = (await request<{ doc: Doc }>('diretoria', 201, general, {
+    nomePublico: 'Diretor de consistência', cargo: 'Diretor', ordem: 0,
+  })).doc
+  legacyPeople = await seedLegacyPeople(payload, store, { member: member.id, unit: records[0].id, directors: [board.id] })
   process.env.POC_RECOVERY_MAINTENANCE = '1'
   try {
     captured = await backup(payload)
@@ -238,7 +245,8 @@ test('Primeira ativação vencedora com resposta perdida é reconciliada sem alt
 
 test('Revogação liga o evento idempotente só no CAS e preserva a ordem dos alvos', async () => {
   const original = await store.pointer()
-  const job = await revoke(stableID('membros', member.id))
+  assert.equal(original?.value.ativa.id, legacyPeople.release)
+  const job = await revoke(legacyPeople.publicMember)
   const failed = await publishOnce(payload, 'dev', {
     beforeActivate: async () => { throw new Error('Preparo interrompido no teste.') },
   })
@@ -252,11 +260,17 @@ test('Revogação liga o evento idempotente só no CAS e preserva a ordem dos al
     await request(`publicacoes/${job.id}/repetir`, 202, general)
     await run('publicado')
     assert.deepEqual((await list()).Contents, first.Contents)
-    const media = await revoke('midias/' + 'd'.repeat(64) + '.webp')
+    const afterMember = (await store.pointer())!
+    const snapshot = await readSnapshot(store, afterMember.value.ativa)
+    assert.deepEqual(snapshot.membros, [])
+    assert.equal(snapshot.diretoria[0].capa?.arquivo, legacyPeople.asset)
+    const media = await revoke(legacyPeople.asset)
     const metrics = await run('publicado')
     console.info('MEDICAO_DIARIO', JSON.stringify(metrics))
     const active = (await store.pointer())!
     assert.equal(active.value.ativa.id, media.release)
+    assert.deepEqual((await readSnapshot(store, active.value.ativa)).diretoria, [])
+    assert.equal(await publicObject(store, legacyPeople.asset), null)
     assert.equal((await readRevocations(vault, active.value)).size, 2)
     assert.equal((await recoveryRevocations(vault, original!.value, active.value)).later, 2)
     await assert.rejects(recoveryRevocations(vault, original!.value, original!.value), /Manifesto regredido/)
