@@ -399,7 +399,7 @@ test('Falha de preparo preserva release ativa, esconde objetos incompletos e per
   assert.equal((await storedJob(pending)).estado, 'publicado')
 })
 
-test('Ausência de derivado ou retirada de aprovação do capa impede a ativação', async () => {
+test('Derivado ausente ou incompatível e perda de aprovação da capa impedem a ativação', async () => {
   const old = await metadata()
   const pending = await enqueue(publication(selected('sedes', dfUnit)), df)
   await expect(await api(`midias/${dfCover.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
@@ -418,6 +418,14 @@ test('Ausência de derivado ou retirada de aprovação do capa impede a ativaç�
   assert.deepEqual(await metadata(), afterApproval)
   const active = await load()
   assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
+  const corrupted = join(dir, 'corrompido.webp')
+  await writeFile(corrupted, Buffer.from('bytes diferentes da versão confirmada'))
+  await storeFile(dfCover.otimizado, corrupted, 'image/webp')
+  await repeat(pending)
+  await run('falhou')
+  assert.equal((await storedJob(pending)).erro, 'midia_invalida')
+  assert.deepEqual(await metadata(), afterApproval)
+  await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
   await storeFile(dfCover.otimizado, backup, 'image/webp')
   await repeat(pending)
   await run()

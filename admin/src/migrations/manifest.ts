@@ -10,4 +10,5 @@ export const migrationNames = [
   '20261201_130215_auditoria_pessoas',
   '20261201_130216_atividades',
   '20261202_130217_auditoria_atividades',
+  '20261202_130218_versoes_midias',
 ] as const

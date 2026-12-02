@@ -579,6 +579,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       'members', (SELECT count(*) FROM membros),
       'versions', (SELECT count(*) FROM _agenda_v WHERE version__status = 'draft'),
       'media', (SELECT count(*) FROM midias WHERE otimizado IS NOT NULL),
+      'mediaVersions', (SELECT count(*) FROM midias_versoes),
       'audit', (SELECT count(*) FROM poc_audit WHERE entidade = 'membros'),
       'locked', (SELECT bloqueado FROM poc_recovery_guard),
       'sessions', (SELECT count(*) FROM users_sessions),
@@ -586,7 +587,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       'published', (SELECT count(*) FROM publicacoes WHERE estado = 'publicado' AND release = '${archivedRelease}')
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
-      restored.versions >= 1 && restored.media === 4 && restored.audit >= 2 && restored.published === 1)
+      restored.versions >= 1 && restored.media === 4 && restored.mediaVersions === 4 && restored.audit >= 2 && restored.published === 1)
     assert.equal(restored.locked, true)
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)

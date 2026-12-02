@@ -1,10 +1,10 @@
 import { fixtureDatabase } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
-import { spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes, randomUUID } from 'node:crypto'
+import { execFileSync, spawn, type ChildProcess } from 'node:child_process'
+import { randomBytes } from 'node:crypto'
 import { once } from 'node:events'
-import { cp, mkdtemp, rm } from 'node:fs/promises'
+import { cp, mkdtemp, readFile, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -12,6 +12,9 @@ import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createLocalReq, getPayload, type Payload } from 'payload'
 import { postgres, query } from '../src/security/recovery-db.ts'
+import sharp from 'sharp'
+import { closeStorage } from '../src/media/storage.ts'
+import { workOnce } from '../src/media/worker.ts'
 import { mediaPool } from '../src/media/model.ts'
 
 type Doc = { id: number; [key: string]: unknown }
@@ -157,6 +160,7 @@ before(async () => {
 
 after(async () => {
   await stop()
+  closeStorage()
   await payload?.destroy()
   if (bundle) await rm(bundle, { recursive: true, force: true })
 })
@@ -443,17 +447,29 @@ test('Filantropia é privada do Geral e exige nova confirmação quando os indic
   assert.ok(regionalAudit.eventos.every(row => !row.entidade.startsWith('filantropia')))
 })
 
+async function mediaFixture(label: string, bytes: Buffer, regional?: number, video = false) {
+  const asset = await json<{ id: number; uuid: string }>(await api('midias/reserva', geral, 'POST', {
+    arquivo: label, tipo: video ? 'video' : 'imagem', tamanho: bytes.length, regional,
+  }), 201)
+  const uploaded = await fetch(base + `/api/midias/${asset.uuid}/envio`, {
+    method: 'PUT', headers: { Authorization: `JWT ${geral.token}` }, body: Uint8Array.from(bytes),
+  })
+  assert.equal(uploaded.status, 202)
+  await workOnce(payload)
+  await json(await api(`midias/${asset.uuid}/publicar`, geral, 'POST',
+    video ? {} : { alt: 'Imagem sintética para a integração' }))
+  return json<Doc>(await api(`midias/${asset.id}?depth=0`, geral))
+}
+
+const colorFixture = (background: string) =>
+  sharp({ create: { width: 32, height: 24, channels: 3, background } }).png().toBuffer()
+
 test('divulgação de mídia exige verificação explícita por uso, versão e ação', async () => {
   const pool = mediaPool(payload)
   const describe = 'Imagem sintética para a integração'
-  const assets = await Promise.all(['b', 'c'].map(async (hex) => {
-    const { rows: [row] } = await pool.query<{ id: number }>(
-      `INSERT INTO midias (uuid,arquivo,tipo,tamanho,operador,fase,publicado,digest,alt,otimizado)
-       VALUES ($1,'teste.jpg','imagem',20,$2,'pronta',true,$3,$4,$5) RETURNING id`,
-      [randomUUID(), geral.user.id, hex.repeat(64), describe, `fixture/${hex}/otimizado`],
-    )
-    return row.id
-  }))
+  const first = await mediaFixture('foto-azul.png', await colorFixture('blue'))
+  const second = await mediaFixture('foto-roxa.png', await colorFixture('purple'))
+  const assets = [first.id, second.id]
   const event = await write('eventos', geral, {
     categoria: 1, titulo: 'Evento antigo', descricao: 'Evento histórico', periodo: { inicio: { ano: 1976 } },
     capaMidia: assets[0], altNoUso: '   ',
@@ -477,10 +493,10 @@ test('divulgação de mídia exige verificação explícita por uso, versão e a
   const recorded = (await json<Doc>(await api(path, geral))).galeria as Doc[]
   await pool.query("UPDATE midias SET otimizado = 'fixture/nova-versao' WHERE id = $1", [assets[0]])
   await denied(await validate(), [400])
+  await pool.query('UPDATE midias SET otimizado=$2 WHERE id=$1', [assets[0], first.otimizado])
+  await denied(await validate(), [400])
   const invalidatedVersion = await write(path, geral, { galeria: [{ id: item.id, midia: assets[0] }] })
   assert.equal(((invalidatedVersion.galeria as Doc[])[0].divulgacao as Doc).situacao, 'pendente')
-  await pool.query("UPDATE midias SET otimizado = 'fixture/b/otimizado' WHERE id = $1", [assets[0]])
-  await denied(await validate(), [400])
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
   await json(await validate())
   const clone = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0], divulgacao: recorded[0].divulgacao }] }, true)
@@ -517,15 +533,12 @@ test('divulgação de mídia exige verificação explícita por uso, versão e a
 })
 
 test('troca de pôster, finalidade ou contexto invalida a autorização da galeria', async () => {
-  const pool = mediaPool(payload)
-  const { rows: assets } = await pool.query<{ id: number }>(`
-    INSERT INTO midias (uuid,arquivo,tipo,tamanho,operador,regional_id,fase,publicado,digest,alt,otimizado,poster)
-    VALUES ($1,'video.mp4','video',20,$4,$5,'pronta',true,repeat('a',64),NULL,'fixture/video','fixture/poster'),
-           ($2,'poster-a.jpg','imagem',20,$4,$5,'pronta',true,repeat('b',64),'Pôster do vídeo A','fixture/poster-a',NULL),
-           ($3,'poster-b.jpg','imagem',20,$4,$5,'pronta',true,repeat('c',64),'Pôster do vídeo B','fixture/poster-b',NULL)
-    RETURNING id
-  `, [randomUUID(), randomUUID(), randomUUID(), geral.user.id, df.id])
-  const [video, firstPoster, secondPoster] = assets
+  const target = join(bundle, 'video-de-teste.mp4')
+  execFileSync('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=32x32:rate=10',
+    '-t', '1', '-threads', '2', '-pix_fmt', 'yuv420p', '-c:v', 'libx264', target])
+  const video = await mediaFixture('video.mp4', await readFile(target), df.id, true)
+  const firstPoster = await mediaFixture('poster-a.png', await colorFixture('red'), df.id)
+  const secondPoster = await mediaFixture('poster-b.png', await colorFixture('green'), df.id)
   const action = await write('filantropia', geral, {
     titulo: 'Contexto fictício', cidade: 'Cidade fictícia', estado: 'DF', descricao: 'Ação com vídeo',
     periodo: { inicio: { ano: 1981 } }, apresentacao: 'historica', regional: df.id,
@@ -538,6 +551,12 @@ test('troca de pôster, finalidade ou contexto invalida a autorização da galer
   const save = (poster: number, divulgacao?: object) =>
     write(path, geral, { galeria: [{ id, midia: video.id, poster, divulgacao }] })
 
+  await save(firstPoster.id, grant)
+  await json(await validate())
+  const pool = mediaPool(payload)
+  await pool.query("UPDATE midias SET otimizado='fixture/poster-transitorio' WHERE id=$1", [firstPoster.id])
+  await pool.query('UPDATE midias SET otimizado=$2 WHERE id=$1', [firstPoster.id, firstPoster.otimizado])
+  await denied(await validate(), [400])
   await save(firstPoster.id, grant)
   await json(await validate())
   await save(secondPoster.id)

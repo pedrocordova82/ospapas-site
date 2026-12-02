@@ -27,6 +27,9 @@ export type Media = {
   operador: number
   operador_processamento: number | null
   tamanho: number
+  origem: string | null
+  versao_atual: string | null
+  geracao_divulgacao: string
   digest: string | null
   mime: string | null
   largura: number | null

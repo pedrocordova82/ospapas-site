@@ -6,6 +6,7 @@ import type { Payload } from 'payload'
 import { relationID } from '../access/policies.ts'
 import { approvedPhoto, isApprovedVideo } from '../media/approval.ts'
 import { limits, mediaPool } from '../media/model.ts'
+import type { MediaFiles } from '../media/versions.ts'
 import { fetchFile } from '../media/storage.ts'
 import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
 import { securitySuspended } from '../security/coordination.ts'
@@ -23,10 +24,9 @@ import { readSnapshot } from './releases.ts'
 import { missing, publicationEnvironment, ReleaseStore } from './store.ts'
 
 type Job = PublicationRequest & { id: number; release: string; created_at: Date; tentativas: string; etag_em_ativacao: string | null }
-type Approved = {
-  capa?: { source: string; alt: string }
-  video?: { source: string; poster: { source: string; alt: string } }
-}
+type Source = { source: string; sha256: string; tamanho: number; version: string; generation: string }
+type PublicImage = Source & { alt: string }
+type Approved = { capa?: PublicImage; video?: Source & { poster: PublicImage } }
 type Hooks = {
   beforeActivate?: () => Promise<void>
   afterActivate?: () => Promise<void>
@@ -37,16 +37,26 @@ class Refusal extends Error {}
 async function readApprovals(client: DatabaseClient, selected: PendingRow[], lock: boolean) {
   const result = new Map<string, Approved>()
   const load = async (id: number) => {
-    const { rows: [asset] } = await client.query<Record<string, unknown>>(`
-      SELECT tipo, fase, regional_id AS regional, digest, otimizado, publicado, alt, poster, posterior
-      FROM midias WHERE id = $1 ${lock ? 'FOR SHARE' : ''}
+    if (lock) await client.query('SELECT id FROM midias WHERE id=$1 FOR SHARE', [id])
+    const { rows: [asset] } = await client.query<Record<string, unknown> & {
+      arquivos: MediaFiles | null; versao: string | null; geracao_divulgacao: string;
+    }>(`
+      SELECT m.tipo,m.fase,m.regional_id AS regional,m.digest,m.otimizado,m.publicado,m.alt,m.poster,m.posterior,
+        m.geracao_divulgacao,v.id AS versao,v.arquivos,v.poster_versao_id
+      FROM midias m LEFT JOIN midias_vigentes v ON v.midia_id=m.id WHERE m.id=$1
     `, [id])
     return asset
   }
+  const source = (asset: Awaited<ReturnType<typeof load>>, kind: 'otimizado' | 'poster'): Source => {
+    const proof = asset?.arquivos?.[kind]
+    if (!asset?.versao || !proof) throw new Refusal('midia_invalida')
+    return { source: proof.chave, sha256: proof.sha256, tamanho: proof.tamanho, version: asset.versao, generation: asset.geracao_divulgacao }
+  }
   const image = async (id: number, regional: number | undefined, contextualAlt?: string) => {
-    const reference = approvedPhoto(await load(id), regional, contextualAlt)
+    const asset = await load(id)
+    const reference = approvedPhoto(asset, regional, contextualAlt)
     if (!reference) throw new Refusal('midia_invalida')
-    return reference
+    return { ...source(asset, 'otimizado'), alt: reference.alt }
   }
   for (const record of selected) {
     const dependencies: Approved = {}
@@ -59,12 +69,11 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
       const custom = relationID(asset.posterior)
       if (asset.posterior != null && !custom) throw new Refusal('midia_invalida')
       const title = record.dado && 'titulo' in record.dado ? record.dado.titulo : ''
-      dependencies.video = {
-        source: String(asset.otimizado),
-        poster: custom ? await image(custom, record.unidade) : {
-          source: String(asset.poster), alt: `Quadro do vídeo ${title}`.slice(0, 250),
-        },
+      const poster = custom ? await image(custom, record.unidade) : {
+        ...source(asset, 'poster'), alt: `Quadro do vídeo ${title}`.slice(0, 250),
       }
+      if (custom && poster.version !== asset.poster_versao_id) throw new Refusal('midia_invalida')
+      dependencies.video = { ...source(asset, 'otimizado'), poster }
     }
     result.set(record.id, dependencies)
   }
@@ -85,10 +94,11 @@ async function approvalSnapshot(client: DatabaseClient, selected: PendingRow[]) 
 
 async function copyMedia(
   store: ReleaseStore,
-  source: string,
+  proof: Source,
   extension: 'mp4' | 'webp',
   revoked: Set<string>,
 ) {
+  const { source } = proof
   if (!/^privado\/derivados\/[0-9a-f-]{36}\/\d+\/(?:otimizado|poster)$/.test(source)) {
     throw new Refusal('midia_invalida')
   }
@@ -103,7 +113,9 @@ async function copyMedia(
     }
     store.operations++
     const bytes = await readFile(filename)
-    const key = `midias/${hash(bytes)}.${extension}`
+    const digest = hash(bytes)
+    if (bytes.length !== proof.tamanho || digest !== proof.sha256) throw new Refusal('midia_invalida')
+    const key = `midias/${digest}.${extension}`
     if (!bytes.length || revoked.has(key)) throw new Refusal('conteudo_revogado')
     try {
       await store.verifyMedia(key)
@@ -127,8 +139,9 @@ async function patchSnapshot(
 ) {
   const denied = new Set(revoked)
   const copied = new Map<string, string>()
-  const copy = async (key: string, extension: 'mp4' | 'webp') => {
-    if (!copied.has(key)) copied.set(key, await copyMedia(store, key, extension, denied))
+  const copy = async (proof: Source, extension: 'mp4' | 'webp') => {
+    const key = `${proof.source}:${proof.sha256}`
+    if (!copied.has(key)) copied.set(key, await copyMedia(store, proof, extension, denied))
     return copied.get(key)!
   }
   const removedUnits = new Set<string>()
@@ -144,13 +157,13 @@ async function patchSnapshot(
     const next = { ...item.dado }
     const { capa, video } = approvals.get(item.id) ?? {}
     if (capa) {
-      const cover: Asset = { arquivo: await copy(capa.source, 'webp'), alt: capa.alt }
+      const cover: Asset = { arquivo: await copy(capa, 'webp'), alt: capa.alt }
       Object.assign(next, { capa: cover })
     }
     if (video) {
       const current: Video = {
-        arquivo: await copy(video.source, 'mp4'),
-        poster: { arquivo: await copy(video.poster.source, 'webp'), alt: video.poster.alt },
+        arquivo: await copy(video, 'mp4'),
+        poster: { arquivo: await copy(video.poster, 'webp'), alt: video.poster.alt },
       }
       Object.assign(next, { video: current })
     }

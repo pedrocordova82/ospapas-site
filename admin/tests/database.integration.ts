@@ -101,7 +101,7 @@ test('migrações concorrentes em base vazia registram uma execução por versã
     (SELECT count(*)::integer FROM pg_trigger WHERE tgname IN
       ('poc_security_barrier','poc_security_no_removal','poc_keep_audit','poc_audit')) AS triggers,
     to_regclass('public.poc_security_pending') IS NOT NULL AS indice`)
-  assert.deepEqual(schema, { triggers: 24, indice: true })
+  assert.deepEqual(schema, { triggers: 25, indice: true })
 })
 
 test('papel normal escreve conteúdo e acrescenta auditoria, e reexecução preserva o dado', async () => {
@@ -126,7 +126,7 @@ test('privilégios reais do runtime recusam DDL, remoção, alteração de prova
   for (const statement of [
     'CREATE TABLE public.fixture_ddl (id integer)', 'CREATE TEMP TABLE fixture_ddl (id integer)',
     'ALTER TABLE public.users DISABLE TRIGGER poc_security_barrier', 'DROP TABLE public.poc_security_effects',
-    'DELETE FROM public.patentes', 'DELETE FROM public.categorias_atividades', 'TRUNCATE public.eventos_galeria', 'TRUNCATE public.patentes', 'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
+    'UPDATE public.midias SET versao_atual=NULL', 'DELETE FROM public.midias_versoes', 'TRUNCATE public.midias_versoes', 'DELETE FROM public.patentes', 'DELETE FROM public.categorias_atividades', 'TRUNCATE public.eventos_galeria', 'TRUNCATE public.patentes', 'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
     'UPDATE public.poc_security_intents SET estado = estado', 'DELETE FROM public.poc_security_effects',
     'UPDATE public.poc_recovery_guard SET bloqueado = FALSE', 'DELETE FROM public.payload_migrations',
     'SELECT * FROM ospapas_private.coordination_key',
@@ -247,6 +247,8 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
         'titulo','organizador','descricao','local')`],
     ['ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (id)',
       'ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (compromisso_id)'],
+    ['ALTER TABLE midias_versoes DISABLE TRIGGER poc_versao_imutavel',
+      'ALTER TABLE midias_versoes ENABLE TRIGGER poc_versao_imutavel'],
     ['ALTER TABLE filantropia_galeria DISABLE TRIGGER poc_audit', 'ALTER TABLE filantropia_galeria ENABLE TRIGGER poc_audit'],
     ['ALTER TABLE membros ENABLE REPLICA TRIGGER poc_patente',
       'ALTER TABLE membros ENABLE TRIGGER poc_patente'],
@@ -483,4 +485,23 @@ test('atribuição concorrente bloqueia no catálogo e mantém a categoria hist�
     await pool.query('UPDATE categorias_atividades SET eventos = true WHERE id = 9')
     control.release()
   }
+})
+
+test('migração da 04C.04 preserva mídias prontas e incompletas sem inventar versões', async () => {
+  const { runtime, migrator } = await fixture('upgrade_midias')
+  await applyLegacy(runtime, migrator, 11)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'midias-legadas-')))
+  await query(run, `
+    INSERT INTO midias (id,uuid,arquivo,tipo,tamanho,operador,fase,publicado,digest,alt)
+    VALUES (61,'c9d88ae8-5f89-4ca9-bd89-01400f105e82','imagem-legada.png','imagem',100,13,'pronta',
+      true,repeat('a',64),'Descrição legada'),
+      (62,'fede667c-2ba0-46f8-b0a4-07260e504942','incompleta.png','imagem',200,14,'reservada',false,NULL,NULL)
+  `)
+  const old = await query(run, 'SELECT jsonb_agg(to_jsonb(m) ORDER BY id) FROM midias m')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run,
+    "SELECT jsonb_agg(to_jsonb(m)-'versao_atual'-'geracao_divulgacao' ORDER BY id) FROM midias m"), old)
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_versoes'), '0')
+  assert.equal(await query(run, 'SELECT count(*) FROM midias WHERE versao_atual IS NULL'), '2')
 })

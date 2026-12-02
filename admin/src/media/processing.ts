@@ -99,6 +99,13 @@ export async function optimizeImage(file: string, dir: string) {
 const within1080 = (width: number, height: number) =>
   Math.max(width, height) <= 1920 && Math.min(width, height) <= 1080
 
+export async function validateVideoDerivative(file: string) {
+  const { video, audio, width, height, duration } = await probe(file, { ffmpegRssKiB: 0 })
+  if (!within1080(width, height) || video.codec_name !== 'h264' || video.pix_fmt !== 'yuv420p' ||
+      (audio && audio.codec_name !== 'aac')) throw new Error('Derivado de vídeo incompatível.')
+  return { width, height, duration }
+}
+
 export async function optimizeVideo(file: string, dir: string, metrics: Metrics) {
   const original = await probe(file, metrics)
   const { video, audio, width, height } = original

@@ -72,8 +72,9 @@ async function lockMedia(req: PayloadRequest, id: number) {
   const trx = await session(req)
   if (!trx) throw new APIError('Validação exige transação.', 409)
   const { rows: [asset] } = await trx.execute(sql`
-    SELECT id, regional_id AS regional, tipo, fase, publicado, digest, otimizado, alt, poster, posterior, segundo
-    FROM midias WHERE id = ${id} FOR SHARE
+    SELECT m.id, m.regional_id AS regional, m.tipo, m.fase, m.publicado, m.digest, m.otimizado, m.alt, m.poster, m.posterior,
+      m.geracao_divulgacao, v.id AS versao, v.poster_versao_id
+    FROM midias m LEFT JOIN midias_vigentes v ON v.midia_id=m.id WHERE m.id = ${id} FOR SHARE OF m
   `)
   return asset
 }
@@ -95,7 +96,10 @@ async function inspectMedia(req: PayloadRequest, row: RecordData, regional: numb
     : !isApprovedVideo(asset, regional) || (!present(asset.poster) && !poster))) {
     deny('A divulgação exige mídia aprovada, alt descritivo e pôster válido quando aplicável.')
   }
-  return hash([id, asset.digest, asset.otimizado, asset.poster, asset.segundo, poster?.id, poster?.digest, poster?.otimizado])
+  const confirmed = asset.versao && (!posterID || (poster?.versao && (chosen || poster.versao === asset.poster_versao_id)))
+  if (!confirmed && publish) invalid('Confirme a versão da mídia e do pôster antes da divulgação.')
+  if (!confirmed) return
+  return hash([asset.versao, asset.geracao_divulgacao, poster?.versao, poster?.geracao_divulgacao])
 }
 
 export async function activityPublicationIssue(req: PayloadRequest, domain: Domain, doc: RecordData) {
@@ -196,6 +200,7 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
       const previousRow = previousRows.get(row.id)
       const previous = group(previousRow?.divulgacao)
       if (grant.situacao === 'autorizada' && grant.verificar === true) {
+        if (!version) invalid('Confirme a versão da mídia e do pôster antes de autorizar a divulgação.')
         if (!originalDoc?.id || grant.finalidade !== 'site_institucional') invalid('Salve a ação e informe a finalidade antes de autorizar a divulgação.')
         return { ...row, divulgacao: { ...verified(req, grant.evidencia, hash([originalDoc.id, regional, grant.finalidade, version])),
           finalidade: grant.finalidade, situacao: 'autorizada' } }
@@ -207,7 +212,7 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
           (grant.finalidade === undefined || grant.finalidade === previous.finalidade) &&
           relationID(row.midia) === relationID(previousRow?.midia) &&
           relationID(row.poster) === relationID(previousRow?.poster) &&
-          previous.assinatura === hash([originalDoc?.id, regional, previous.finalidade, version])) {
+          version && previous.assinatura === hash([originalDoc?.id, regional, previous.finalidade, version])) {
         return { ...row, divulgacao: previous }
       }
       return { ...row, divulgacao: { ...clearedVerification, finalidade: null, situacao: 'pendente' } }

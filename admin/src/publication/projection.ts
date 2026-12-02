@@ -89,7 +89,8 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
     const media = await req.payload.findByID({
       collection: 'midias', id: capa, depth: 0, overrideAccess: false, req, disableErrors: true,
     })
-    if (!eligiblePoster(media, unidade, true)) throw new APIError('A capa deve estar aprovada e pertencer ao mesmo âmbito.', 409)
+    const { rows: [confirmed] } = await trx.execute(sql`SELECT id FROM midias_vigentes WHERE midia_id=${capa}`)
+    if (!confirmed || !eligiblePoster(media, unidade, true)) throw new APIError('A capa deve estar aprovada e pertencer ao mesmo âmbito.', 409)
   }
   return { colecao, id: publicId, sourceId: id, dado, capa, altCapa, unidade }
 }
