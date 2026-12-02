@@ -433,7 +433,10 @@ test('Capas estrangeiras são recusadas e rastros publicado, rascunho e versão 
   await status(await api('diretoria', geral, 'POST', { cargo: 'Diretor fictício', ordem: 0, nomePublico: 'Nome fictício', capaMidia: image.id }), [403])
   await status(await api('agenda', df, 'POST', { titulo: 'Mídia em rascunho', _status: 'published', capaMidia: image.id }), [403])
   await status(await api(`midias/${image.uuid}/publicar`, df, 'POST', { alt: 'Retângulo laranja vertical fictício' }), [200])
-  const agenda = await write('agenda', df, { titulo: 'Agenda com mídia fictícia', _status: 'published', capaMidia: image.id })
+  const agenda = await write('agenda', df, {
+    titulo: 'Agenda com mídia fictícia', _status: 'published', capaMidia: image.id, categoria: 1,
+    organizador: 'Organizador fictício', situacao: 'confirmado', periodo: { inicio: { ano: 2026 } },
+  })
   await write(`agenda/${agenda.id}?draft=true`, df, { titulo: 'Rascunho com substituição', _status: 'draft', capaMidia: replacement.id }, true)
   const current = await json<Doc>(await api(`agenda/${agenda.id}?depth=2`, df))
   assert.equal(current.capaMidia, image.id)

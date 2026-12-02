@@ -1,9 +1,10 @@
 import { postgresAdapter } from '@payloadcms/db-postgres'
-import { APIError, buildConfig } from 'payload'
+import { APIError, buildConfig, defaultLoggerOptions } from 'payload'
 import { adminConfig } from './config.ts'
 import { assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from './experimental.ts'
 import { organizationConflict } from './access/organization.ts'
 import { collections } from './access/collections.ts'
+import { privateActivityError } from './domain/activity-errors.ts'
 
 import { publicacoes } from './publication/queue.ts'
 import { midias } from './media/collection.ts'
@@ -20,6 +21,21 @@ export function createConfig(
     admin: { user: 'users' },
     collections: [...collections, midias, publicacoes].map(protectCollection),
     endpoints: [readAudit],
+    logger: {
+      destination: defaultLoggerOptions,
+      options: {
+        hooks: {
+          logMethod(args, method) {
+            const entry: unknown = args[0]
+            if (entry && typeof entry === 'object' && 'err' in entry && privateActivityError(entry.err)) {
+              method.call(this, { msg: 'Falha de banco na gravação ou consulta de Filantropia.' })
+              return
+            }
+            method.apply(this, args)
+          },
+        },
+      },
+    },
     hooks: {
       afterError: [async ({ error, req }) => {
         const conflict = organizationConflict(error)

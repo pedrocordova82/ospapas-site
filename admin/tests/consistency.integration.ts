@@ -138,8 +138,7 @@ before(async () => {
   await request(`midias/${cover.uuid}/publicar`, 200, regional, { alt: 'Quadrado roxo fictício' })
   await request(`regionais/${sede.id}`, 200, regional, { sobre: 'Unidade de teste', capaMidia: cover.id }, 'PATCH')
   member = (await request<{ doc: Doc }>('membros', 201, regional, { patente: 2, ordem: 0, titulo: 'Membro fictício de consistência' })).doc
-  const event = (await request<{ doc: Doc }>('eventos', 201, regional, { titulo: 'Evento de consistência' })).doc
-  records = [{ colecao: 'sedes', id: sede.id }, { colecao: 'eventos', id: event.id }]
+  records = [{ colecao: 'sedes', id: sede.id }]
 })
 
 after(async () => {

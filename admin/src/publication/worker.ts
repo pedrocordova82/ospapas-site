@@ -4,7 +4,7 @@ import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import type { Payload } from 'payload'
 import { relationID } from '../access/policies.ts'
-import { approvedPhoto } from '../media/approval.ts'
+import { approvedPhoto, isApprovedVideo } from '../media/approval.ts'
 import { limits, mediaPool } from '../media/model.ts'
 import { fetchFile } from '../media/storage.ts'
 import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
@@ -15,7 +15,7 @@ import {
   validateSnapshot, version, maxPublicJSON, type Asset, type Pointer, type Release, type Rows,
   type Snapshot, type Video,
 } from './contract.ts'
-import { isApprovedVideo, type PendingRow } from './projection.ts'
+import type { PendingRow } from './projection.ts'
 import { recordRevocation } from './journal.ts'
 import { assertLatestEvidence, reserveEvidence, settleEvidence } from './evidence.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'

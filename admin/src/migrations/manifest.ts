@@ -8,4 +8,6 @@ export const migrationNames = [
   '20261201_130213_autoridade_midias',
   '20261201_130214_pessoas',
   '20261201_130215_auditoria_pessoas',
+  '20261201_130216_atividades',
+  '20261202_130217_auditoria_atividades',
 ] as const

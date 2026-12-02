@@ -1,4 +1,4 @@
-import { seedLegacyPeople } from './legacy-people-fixture.ts'
+import { seedLegacyActivities, seedLegacyPeople } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
@@ -47,8 +47,6 @@ let rj: Session
 let dfUnit: Doc
 let rjUnit: Doc
 let director: Doc
-let regionalContent: Doc
-let otherContent: Doc
 let nationalContent: Doc
 let inactive: Doc
 let agenda: Doc
@@ -57,6 +55,7 @@ let event: Doc
 let privateEvent: Doc
 let cover: Asset
 let video: Asset
+let dfCover: Asset
 let firstRegion: Enqueued
 
 async function start(args: string[], listenerName: 'PORT' | 'POC_PUBLIC_PORT', environment: Environment = 'dev') {
@@ -209,19 +208,22 @@ before(async () => {
   }
   df = await createUser('brasilia', dfUnit)
   rj = await createUser('rio', rjUnit)
-  regionalContent = await write('eventos', df, { titulo: 'Encontro de Brasília' })
-  otherContent = await write('eventos', rj, { titulo: 'Encontro do Rio original' })
-  nationalContent = await write('eventos', geral, { titulo: 'Evento nacional fictício' })
+  nationalContent = await write('regionais', geral, {
+    nome: 'Unidade nacional fictícia', slug: 'pub-nacional', tipo: 'sede', ordem: 3, sobre: 'Descrição da unidade nacional',
+  })
   inactive = await write('eventos', df, { titulo: 'Evento inativo fora da release', ativo: false })
   const dfPeer = await createUser('brasilia-outro', dfUnit)
   await write('eventos', dfPeer, { titulo: 'Rascunho de outro operador não selecionado' })
   director = await write('diretoria', geral, { cargo: 'Diretor fictício', ordem: 0, nomePublico: 'Diretora fictícia' })
-  agenda = await write('agenda', df, { titulo: 'Agenda aprovada Brasília', _status: 'published' })
+  agenda = await write('agenda', df, {
+    titulo: 'Agenda aprovada Brasília', _status: 'published', categoria: 1, organizador: 'Geral fictício',
+    situacao: 'confirmado', periodo: { inicio: { ano: 2026 } },
+  })
   draft = await write('agenda?draft=true', df, { titulo: 'Agenda em rascunho sigilosa', _status: 'draft' })
   const pixels = (background: string) => sharp({ create: { width: 120, height: 80, channels: 3, background } }).png().toBuffer()
   cover = await asset(df, 'imagem', await pixels('purple'))
   await expect(await api(`midias/${cover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo roxo fictício' }), 200)
-  const dfCover = await asset(df, 'imagem', await pixels('red'))
+  dfCover = await asset(df, 'imagem', await pixels('red'))
   await expect(await api(`midias/${dfCover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo vermelho fictício' }), 200)
   const rjCover = await asset(rj, 'imagem', await pixels('blue'))
   await expect(await api(`midias/${rjCover.uuid}/publicar`, rj, 'POST', { alt: 'Retângulo azul fictício' }), 200)
@@ -229,6 +231,9 @@ before(async () => {
     sobre: 'Sede fictícia em Brasília', capaMidia: dfCover.id, altNoUso: 'Capa contextual da unidade de Brasília',
   }, true)
   await write(`regionais/${rjUnit.id}`, rj, { sobre: 'Sede fictícia no Rio', capaMidia: rjCover.id }, true)
+  const nationalCover = await asset(geral, 'imagem', await pixels('brown'), nationalContent.id)
+  await expect(await api(`midias/${nationalCover.uuid}/publicar`, geral, 'POST', { alt: 'Retângulo marrom fictício' }), 200)
+  await write(`regionais/${nationalContent.id}`, geral, { capaMidia: nationalCover.id }, true)
   const privateAsset = await asset(df, 'imagem', await pixels('orange'))
   privateEvent = await write('eventos', df, { titulo: 'Evento com capa privada', capaMidia: privateAsset.id })
   const footage = join(dir, 'fixture.mp4')
@@ -239,7 +244,7 @@ before(async () => {
   video = await asset(df, 'video', await readFile(footage))
   await expect(await api(`midias/${video.uuid}/poster`, df, 'POST', { imagem: cover.id }), 200)
   await expect(await api(`midias/${video.uuid}/publicar`, df, 'POST', {}), 200)
-  event = await write('eventos', df, { titulo: 'Evento regional fictício', capaMidia: cover.id, videoMidia: video.id })
+  event = await write('eventos', df, { titulo: 'Evento regional fictício', categoria: 1, periodo: { inicio: { ano: 2026 } }, descricao: 'Evento fictício', capaMidia: cover.id, videoMidia: video.id })
 })
 
 after(async () => {
@@ -255,6 +260,8 @@ test('A API recusa solicitações sem autorização, rascunhos e campos de autor
   await expect(await request(publication(selected('diretoria', director)), df), 403)
   await expect(await request(publication(selected('agenda', draft)), df), 409)
   await expect(await request(publication(selected('eventos', privateEvent)), df), 409)
+  await expect(await request(publication(selected('eventos', event)), df), 409)
+  await expect(await request(publication(selected('agenda', agenda)), df), 409)
   await expect(await request({ ...publication(selected('sedes', dfUnit)), perfil: 'geral', regional: rjUnit.id }, df), 400)
   await expect(await request({ ...publication(selected('sedes', dfUnit)), ambiente: 'prd' }, df), 403)
   await expect(await request({ ambiente: 'dev', acao: 'revogar', alvo: 'a'.repeat(64) }, df), 403)
@@ -265,29 +272,33 @@ test('A API recusa solicitações sem autorização, rascunhos e campos de autor
 })
 
 test('Seleção regional autorizada gera JSON tipado e mídia aprovada, sem outros rascunhos', async () => {
-  await enqueue(publication(selected('sedes', rjUnit), selected('eventos', otherContent), selected('eventos', nationalContent)))
+  await enqueue(publication(selected('sedes', rjUnit), selected('sedes', nationalContent)))
   await run()
   firstRegion = await enqueue(publication(
-    selected('sedes', dfUnit), selected('eventos', regionalContent), selected('eventos', inactive), selected('agenda', agenda), selected('eventos', event),
+    selected('sedes', dfUnit), selected('eventos', inactive),
   ), df)
   assert.equal((await storedJob(firstRegion)).estado, 'pendente')
-  await write(`eventos/${regionalContent.id}`, df, { titulo: 'Alteração posterior ainda sem aprovação' }, true)
-  await write(`eventos/${otherContent.id}`, rj, { titulo: 'Alteração do Rio ainda sem aprovação' }, true)
+  await write(`regionais/${dfUnit.id}`, df, { sobre: 'Alteração posterior ainda sem aprovação' }, true)
+  await write(`regionais/${rjUnit.id}`, rj, { sobre: 'Alteração do Rio ainda sem aprovação' }, true)
   await write(`agenda/${agenda.id}?draft=true`, df, { titulo: 'Revisão da agenda em rascunho', _status: 'draft' }, true)
   await run()
   const { snapshot, release } = await load()
   assert.equal(release, firstRegion.release)
-  assert.deepEqual(snapshot.sedes.map(unit => unit.ordem), [1, 2])
+  assert.deepEqual(snapshot.sedes.map(unit => unit.ordem), [1, 2, 3])
   assert.equal(snapshot.sedes[1].capa?.alt, 'Capa contextual da unidade de Brasília')
-  assert.ok(snapshot.eventos.some(row => row.titulo === 'Encontro do Rio original'))
-  assert.ok(snapshot.eventos.some(row => row.titulo === 'Encontro de Brasília'))
-  assert.equal(snapshot.agenda[0].titulo, 'Agenda aprovada Brasília')
-  assert.deepEqual(Object.keys(snapshot.eventos.find(row => row.titulo === 'Encontro de Brasília')!).sort(), ['id', 'regional', 'titulo'])
+  assert.equal(snapshot.sedes[1].sobre, 'Sede fictícia em Brasília')
+  assert.deepEqual(snapshot.agenda, [])
+  assert.deepEqual(snapshot.eventos, [])
   assert.deepEqual(snapshot.membros, [])
   assert.deepEqual(snapshot.diretoria, [])
   const serialized = JSON.stringify(snapshot)
   assert.doesNotMatch(serialized, /@example|hash|session|privado\/|capaMidia|videoMidia|expira|operador|regional_id|Rascunho|sem aprovação/i)
-  const media = snapshot.eventos.find(row => row.titulo === 'Evento regional fictício')!
+  const get = async (asset: Asset) => Buffer.from(await (await fetchObject(asset.otimizado)).Body!.transformToByteArray())
+  await seedLegacyActivities(payload, currentStore, {
+    agenda: agenda.id, event: event.id, unit: dfUnit.id, cover: await get(cover), video: await get(video),
+  })
+  const legacy = await load()
+  const media = legacy.snapshot.eventos[0]
   assert.ok(media.video && media.capa)
   assert.equal(media.capa.arquivo, media.video.poster.arquivo)
   assert.equal(hash(await publicBytes(media.video.arquivo)), media.video.arquivo.split('/')[1].split('.')[0])
@@ -295,33 +306,54 @@ test('Seleção regional autorizada gera JSON tipado e mídia aprovada, sem outr
   await expect(await fetch(demo + '/privado/originais/' + cover.uuid), 404)
   await expect(await fetch(demo + '/privado/derivados/' + cover.uuid + '/1/otimizado'), 404)
   const html = (await publicBytes('')).toString()
-  assert.match(html, /Sede Brasília fictícia.*55 61 0000-0000.*Agenda aprovada Brasília.*Evento nacional fictício/s)
+  assert.match(html, /Sede Brasília fictícia.*55 61 0000-0000.*Agenda legada Brasília.*Evento regional fictício/s)
   assert.equal((await storedJob(firstRegion)).estado, 'publicado')
+})
+
+test('Agenda e Eventos legados podem ser retirados e restaurados sem preencher dados editoriais', async () => {
+  const prior = await load()
+  const choices = publication(selected('agenda', agenda), selected('eventos', event))
+  await write(`agenda/${agenda.id}`, df, { _status: 'published', ativo: false, periodo: null }, true)
+  await write(`eventos/${event.id}`, df, { ativo: false, periodo: null }, true)
+  await expect(await request(choices, rj), 403)
+  const withdrawal = await enqueue(choices, df)
+  await run()
+  const after = await load()
+  assert.equal(after.release, withdrawal.release)
+  assert.deepEqual(after.snapshot.agenda, [])
+  assert.deepEqual(after.snapshot.eventos, [])
+  assert.deepEqual(after.snapshot.sedes, prior.snapshot.sedes)
+  const intent = { ambiente: 'dev', acao: 'restaurar', release: prior.release }
+  await expect(await request(intent, df), 403)
+  const restore = await enqueue(intent)
+  await run()
+  assert.deepEqual(await load(), { ...prior, release: restore.release })
+  await write(`eventos/${event.id}`, df, { ativo: true }, true)
 })
 
 test('Duplicatas concorrentes enfileiram uma intenção e o trabalhador serializa jobs', async () => {
   const key = randomBytes(12).toString('hex')
-  const intent = publication(selected('eventos', regionalContent))
+  const intent = publication(selected('sedes', dfUnit))
   const accepted = await Promise.all([
     request(intent, df, key).then(response => json<Enqueued>(response, 202)),
     request(intent, df, key).then(response => json<Enqueued>(response, 202)),
   ])
   assert.deepEqual(accepted[0], accepted[1])
-  await expect(await request(publication(selected('agenda', agenda)), df, key), 409)
-  const third = await enqueue(publication(selected('eventos', otherContent)), rj)
+  await expect(await request(publication(selected('eventos', inactive)), df, key), 409)
+  const third = await enqueue(publication(selected('sedes', rjUnit)), rj)
   const result = await Promise.all([publishOnce(payload), publishOnce(payload)])
   assert.equal(result.filter(outcome => outcome?.status === 'publicado').length, 1)
   await run()
   assert.equal((await storedJob(third)).estado, 'publicado')
-  assert.deepEqual((await load()).snapshot.eventos.map(row => row.titulo).filter(title => title.includes('sem aprovação')).sort(), [
+  assert.deepEqual((await load()).snapshot.sedes.map(row => row.sobre).filter(title => title.includes('sem aprovação')).sort(), [
     'Alteração do Rio ainda sem aprovação', 'Alteração posterior ainda sem aprovação',
   ])
 })
 
 test('Consumidor fixa a release em obediência ao manifesto durante uma ativação concorrente', async () => {
   const prior = await load()
-  await write(`eventos/${regionalContent.id}`, df, { titulo: 'Nome da nova release' }, true)
-  const next = await enqueue(publication(selected('eventos', regionalContent)), df)
+  await write(`regionais/${dfUnit.id}`, df, { sobre: 'Nome da nova release' }, true)
+  const next = await enqueue(publication(selected('sedes', dfUnit)), df)
   let switched = false
   const pinned = await loadPublication(async key => {
     const bytes = await publicBytes(key)
@@ -334,7 +366,7 @@ test('Consumidor fixa a release em obediência ao manifesto durante uma ativaç�
   assert.deepEqual(pinned, prior)
   const fresh = await load()
   assert.equal(fresh.release, next.release)
-  assert.match((await publicBytes('')).toString(), /Nome da nova release/)
+  assert.ok(fresh.snapshot.sedes.some(row => row.sobre === 'Nome da nova release'))
 })
 
 async function assertReleasePreserved(original: Awaited<ReturnType<typeof metadata>>) {
@@ -349,7 +381,7 @@ async function assertReleasePreserved(original: Awaited<ReturnType<typeof metada
 test('Falha de preparo preserva release ativa, esconde objetos incompletos e permite repetição', async () => {
   const old = await metadata()
   const before = await load()
-  const pending = await enqueue(publication(selected('eventos', event)), df)
+  const pending = await enqueue(publication(selected('sedes', dfUnit)), df)
   const storageBefore = await storage().client.send(new ListObjectsV2Command({ Bucket: currentStore.buckets.media }))
   const failed = await publishOnce(payload, 'dev', { beforeActivate: async () => { throw new Error('Falha fictícia de preparo.') } })
   assert.equal(failed?.status, 'falhou')
@@ -367,32 +399,32 @@ test('Falha de preparo preserva release ativa, esconde objetos incompletos e per
   assert.equal((await storedJob(pending)).estado, 'publicado')
 })
 
-test('Ausência de derivado ou retirada de aprovação do pôster impede a ativação', async () => {
+test('Ausência de derivado ou retirada de aprovação do capa impede a ativação', async () => {
   const old = await metadata()
-  const pending = await enqueue(publication(selected('eventos', event)), df)
-  await expect(await api(`midias/${cover.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
+  const pending = await enqueue(publication(selected('sedes', dfUnit)), df)
+  await expect(await api(`midias/${dfCover.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
   await run('falhou')
   assert.equal((await storedJob(pending)).erro, 'midia_invalida')
-  await expect(await api(`midias/${cover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo roxo fictício' }), 200)
+  await expect(await api(`midias/${dfCover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo vermelho fictício' }), 200)
   await assertReleasePreserved(old)
   const afterApproval = await metadata()
-  const saved = await fetchObject(cover.otimizado)
+  const saved = await fetchObject(dfCover.otimizado)
   const backup = join(dir, 'backup.webp')
   await writeFile(backup, Buffer.from(await saved.Body!.transformToByteArray()))
-  await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: cover.otimizado }))
+  await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
   await repeat(pending)
   await run('falhou')
   assert.equal((await storedJob(pending)).erro, 'midia_ausente')
   assert.deepEqual(await metadata(), afterApproval)
   const active = await load()
-  assert.ok((await publicBytes(active.snapshot.eventos.find(row => row.capa)!.capa!.arquivo)).length)
-  await storeFile(cover.otimizado, backup, 'image/webp')
+  assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
+  await storeFile(dfCover.otimizado, backup, 'image/webp')
   await repeat(pending)
   await run()
 })
 
 test('CAS rejeita ETag divergente e jobs antigos não substituem uma release mais nova', async () => {
-  const job = await enqueue(publication(selected('eventos', regionalContent)), df)
+  const job = await enqueue(publication(selected('sedes', dfUnit)), df)
   const before = await metadata()
   const rejected = await publishOnce(payload, 'dev', { beforeActivate: async () => {
     await currentStore.activate(jsonBytes({ ...before.value, ativadaEm: '2000-01-01T00:00:00.000Z' }), before.etag)
@@ -400,7 +432,7 @@ test('CAS rejeita ETag divergente e jobs antigos não substituem uma release mai
   assert.equal(rejected?.status, 'falhou')
   assert.equal((await storedJob(job)).erro, 'conflito_manifesto')
   assert.equal((await metadata()).value.ativa.id, before.value.ativa.id)
-  const newer = await enqueue(publication(selected('eventos', otherContent)), rj)
+  const newer = await enqueue(publication(selected('sedes', rjUnit)), rj)
   await run()
   await repeat(job)
   await run('falhou')
@@ -410,7 +442,7 @@ test('CAS rejeita ETag divergente e jobs antigos não substituem uma release mai
 
 test('A retomada reconcilia uma ativação concluída mesmo quando o operador foi desativado', async () => {
   const author = await operator(dfUnit)
-  const job = await enqueue(publication(selected('eventos', regionalContent)), author.session)
+  const job = await enqueue(publication(selected('sedes', dfUnit)), author.session)
   const interrupted = await publishOnce(payload, 'dev', { afterActivate: async () => {
     throw new Error('Gravação de estado interrompida no teste.')
   } })
@@ -419,7 +451,7 @@ test('A retomada reconcilia uma ativação concluída mesmo quando o operador fo
   assert.equal(active.value.ativa.id, job.release)
   assert.equal((await storedJob(job)).estado, 'processando')
   await write(`users/${author.id}`, geral, { ativo: false }, true)
-  const successor = await enqueue(publication(selected('eventos', regionalContent)), df)
+  const successor = await enqueue(publication(selected('sedes', dfUnit)), df)
   assert.equal(await publishOnce(payload), undefined)
   await expire(job)
   await run('reconciliado')
@@ -430,7 +462,7 @@ test('A retomada reconcilia uma ativação concluída mesmo quando o operador fo
 })
 
 test('Depois de encerrar o worker em execução, o próximo recupera a lease vencida', async () => {
-  const job = await enqueue(publication(selected('eventos', regionalContent)), df)
+  const job = await enqueue(publication(selected('sedes', dfUnit)), df)
   const before = await metadata()
   const child = spawn(process.execPath, ['--input-type=module', '-e', `
     import { getPayload } from 'payload'
@@ -470,7 +502,7 @@ test('A perda do perfil Geral bloqueia repetição e ativação de rollback, rev
   const intents = [
     { ambiente: 'dev', acao: 'restaurar', release: active.value.anteriores[0].id },
     { ambiente: 'dev', acao: 'revogar', alvo: 'a'.repeat(64) },
-    publication(selected('eventos', nationalContent)),
+    publication(selected('sedes', nationalContent)),
   ]
   const failed = []
   const pending = []
@@ -496,7 +528,7 @@ test('A perda do perfil Geral bloqueia repetição e ativação de rollback, rev
 test('A troca de regional bloqueia publicação e repetição até a recuperação do acesso', async () => {
   const author = await operator(dfUnit)
   const active = await metadata()
-  const intent = publication(selected('eventos', regionalContent))
+  const intent = publication(selected('sedes', dfUnit))
   const failed = await enqueue(intent, author.session)
   await failPreparation(failed)
   const pending = await enqueue(intent, author.session)
@@ -517,7 +549,7 @@ test('A troca de regional bloqueia publicação e repetição até a recuperaç�
 test('A desativação da conta bloqueia publicação pendente e repetição mesmo solicitada pelo Geral', async () => {
   const author = await operator(dfUnit)
   const active = await metadata()
-  const intent = publication(selected('eventos', regionalContent))
+  const intent = publication(selected('sedes', dfUnit))
   const failed = await enqueue(intent, author.session)
   await failPreparation(failed)
   const pending = await enqueue(intent, author.session)
@@ -549,7 +581,7 @@ test('A perda de acesso ao registro selecionado bloqueia repetição e ativaçã
 test('A ativação aguarda uma mudança concorrente na conta e valida a versão confirmada', async () => {
   const author = await operator(dfUnit)
   const active = await metadata()
-  const job = await enqueue(publication(selected('eventos', regionalContent)), author.session)
+  const job = await enqueue(publication(selected('sedes', dfUnit)), author.session)
   const pool = mediaPool(payload)
   const editor = await connectFixture(payload)
   const prepared = Promise.withResolvers<void>()
@@ -606,9 +638,7 @@ test('Rollback autorizado produz nova revisão e revogação bloqueia releases h
   const denied = await enqueue({ ambiente: 'dev', acao: 'restaurar', release: rollback.release })
   await run('falhou')
   assert.equal((await storedJob(denied)).erro, 'restauracao_indisponivel')
-  const republish = await enqueue(publication(selected('eventos', event)), df)
-  await run('falhou')
-  assert.equal((await storedJob(republish)).erro, 'conteudo_revogado')
+  await expect(await request(publication(selected('eventos', event)), df), 409)
   assert.equal((await load()).release, revoked.release)
 })
 
@@ -623,7 +653,7 @@ test('HML e PRD usam destinos separados e não aceitam o ambiente de outro perfi
   await expect(await request(publication(selected('diretoria', director)), hmlUser, undefined, hml.base), 403)
   await expect(await request({ ...publication(selected('diretoria', director)), ambiente: 'prd' }, hmlUser, undefined, hml.base), 403)
   const accepted = await json<Enqueued>(await request({
-    ...publication(selected('eventos', nationalContent)), ambiente: 'hml',
+    ...publication(selected('sedes', nationalContent)), ambiente: 'hml',
   }, hmlUser, undefined, hml.base), 202)
   await assert.rejects(() => publishOnce(payload, 'hml'))
   assert.equal(await hmlStore.pointer(), null)
@@ -777,23 +807,27 @@ test('representante inativo permanece registrado e bloqueia nova publicação da
   await write(path, geral, { representantes: [{ referenciaHistorica: 'Representação anterior' }] }, true)
 })
 
-test('worker recusa trabalho v1 legado ainda pendente para membro ativo', async () => {
+test('worker recusa trabalhos v1 legados pendentes para pessoas, Agenda e Eventos ativos', async () => {
   const person = await write('membros', df, { titulo: 'Membro de trabalho legado', patente: 2, ordem: 0 })
+  const activeAgenda = await write(`agenda/${agenda.id}`, df, { ativo: true, _status: 'published', periodo: { inicio: { ano: 2026 } } }, true)
   const previous = await metadata()
   const pool = mediaPool(payload)
   const { rows: [operator] } = await pool.query('SELECT id FROM users WHERE email = $1', [process.env.POC_ADMIN_EMAIL])
-  const id = stableID('membros', person.id)
-  const intent = {
-    acao: 'publicar', registros: [{ colecao: 'membros', id, sourceId: person.id, unidade: dfUnit.id,
-      dado: { id, regional: stableID('sedes', dfUnit.id), nome: 'Membro de trabalho legado', patente: 'Cardeal' } }],
+  const regional = stableID('sedes', dfUnit.id)
+  for (const [colecao, doc] of [['membros', person], ['agenda', activeAgenda], ['eventos', event]] as const) {
+    const id = stableID(colecao, doc.id)
+    const dado = colecao === 'membros'
+      ? { id, regional, nome: 'Membro de trabalho legado', patente: 'Cardeal' }
+      : { id, regional, titulo: 'Trabalho legado de atividade' }
+    const intent = { acao: 'publicar', registros: [{ colecao, id, sourceId: doc.id, unidade: dfUnit.id, dado }] }
+    const { rows: [job] } = await pool.query<Enqueued>(`
+      INSERT INTO publicacoes (chave, assinatura, release, ambiente, operador, estado, pedido)
+      VALUES ($1, $2, $3, 'dev', $4, 'pendente', $5) RETURNING id, release, estado
+    `, [randomUUID(), hash(jsonBytes(intent)), randomUUID(), operator.id, intent])
+    await run('falhou')
+    assert.equal((await storedJob(job)).erro, 'contrato_publico_incompativel')
+    await assertReleasePreserved(previous)
   }
-  const { rows: [job] } = await pool.query<Enqueued>(`
-    INSERT INTO publicacoes (chave, assinatura, release, ambiente, operador, estado, pedido)
-    VALUES ($1, $2, $3, 'dev', $4, 'pendente', $5) RETURNING id, release, estado
-  `, [randomUUID(), hash(jsonBytes(intent)), randomUUID(), operator.id, intent])
-  await run('falhou')
-  assert.equal((await storedJob(job)).erro, 'contrato_publico_incompativel')
-  await assertReleasePreserved(previous)
 })
 
 test('releases v1 de pessoas preservam leitura, retirada, restauração autorizada e revogação', async () => {
@@ -851,7 +885,7 @@ test('Consumidor independente mantém leitura durante queda administrativa e rej
   await assert.rejects(fetch(admin + '/healthz'))
   const current = await metadata()
   const html = await publicBytes('')
-  assert.match(html.toString(), /Evento nacional fictício/)
+  assert.match(html.toString(), /Unidade nacional fictícia/)
   for (const invalid of [Buffer.from('{'), jsonBytes({ ...current.value, versao: 99 })]) {
     const raw = await currentStore.read('releases', 'manifest.json')
     assert.ok(raw.etag)

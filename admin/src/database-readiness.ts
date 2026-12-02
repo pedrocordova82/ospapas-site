@@ -25,12 +25,25 @@ export async function assertDatabaseReady(client: DatabaseClient) {
     const { rows: [structure] } = await client.query<{ valid: boolean }>(`
       SELECT NOT EXISTS (
         SELECT FROM unnest(ARRAY['users_sessions', 'users', 'regionais', 'membros', 'agenda', '_agenda_v',
-          'eventos', 'diretoria', 'patentes', 'regionais_representantes', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'eventos', 'diretoria', 'patentes', 'categorias_atividades', 'tipos_filantropia',
+          'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('agenda', 'periodo', 'jsonb', false), ('_agenda_v', 'version_periodo', 'jsonb', false),
+          ('eventos', 'periodo', 'jsonb', false), ('filantropia', 'periodo', 'jsonb', false),
+          ('agenda', 'situacao', 'public.enum_agenda_situacao', false),
+          ('_agenda_v', 'version_situacao', 'public.enum__agenda_v_version_situacao', false),
+          ('filantropia', 'apresentacao', 'public.enum_filantropia_apresentacao', false),
+          ('categorias_atividades', 'ordem', 'integer', true), ('tipos_filantropia', 'ordem', 'integer', true),
+          ('categorias_atividades', 'agenda', 'boolean', true), ('categorias_atividades', 'eventos', 'boolean', true),
+          ('filantropia', 'confirmacao_evidencia', 'character varying', false),
+          ('filantropia', 'confirmacao_assinatura', 'character varying', false),
+          ('filantropia_galeria', 'divulgacao_evidencia', 'character varying', false),
+          ('filantropia_galeria', 'divulgacao_assinatura', 'character varying', false),
+          ('filantropia_galeria', 'midia_id', 'integer', true), ('eventos_galeria', 'midia_id', 'integer', true),
           ('membros', 'patente_id', 'integer', false), ('membros', 'foto_midia_id', 'integer', false),
           ('membros', 'patente_legada', 'character varying', false), ('membros', 'alt_no_uso', 'character varying', false), ('membros', 'ordem', 'integer', false),
           ('diretoria', 'alt_no_uso', 'character varying', false), ('diretoria', 'ordem', 'integer', false),
@@ -83,10 +96,22 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,referencia_historica'),
           ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,patente_id,cargo,foto_midia_id,ordem,titulo,alt_no_uso'),
           ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
-          ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id'),
-          ('eventos', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,compromisso_id,capa_midia_id,video_midia_id'),
+          ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id,categoria_id,situacao,periodo,horario,alt_no_uso,destaque,titulo,organizador,descricao,local'),
+          ('eventos', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,compromisso_id,capa_midia_id,video_midia_id,categoria_id,periodo,alt_no_uso,destaque,titulo,descricao,local,cidade,estado'),
           ('diretoria', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,membro_id,capa_midia_id,cargo,patente_id,regional_id,reaproveitado_de_id,ordem,nome_publico,alt_no_uso'),
           ('patentes', 'poc_audit', 'poc_audit_mutation', 21, 'codigo,nome,ordem,ativo'),
+          ('agenda', 'poc_catalogo', 'poc_validar_catalogo_atividade', 23, NULL),
+          ('eventos', 'poc_catalogo', 'poc_validar_catalogo_atividade', 23, NULL),
+          ('categorias_atividades', 'poc_catalogo', 'poc_validar_catalogo_atividade', 19, NULL),
+          ('tipos_filantropia', 'poc_catalogo', 'poc_validar_catalogo_atividade', 19, NULL),
+          ('agenda', 'poc_escopo', 'poc_escopo_atividade', 19, NULL),
+          ('eventos', 'poc_escopo', 'poc_escopo_atividade', 23, NULL),
+          ('categorias_atividades', 'poc_audit', 'poc_audit_mutation', 21, 'codigo,nome,ordem,ativo,agenda,eventos'),
+          ('tipos_filantropia', 'poc_audit', 'poc_audit_mutation', 21, 'codigo,nome,ordem,ativo'),
+          ('filantropia', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,periodo,apresentacao,impacto,quantidade_beneficiarios,publico_atendido_instituicao,confirmacao_verificador_id,confirmacao_verificado_em,destaque,titulo,descricao,cidade,estado,instituicao,responsabilidade_regional'),
+          ('eventos_galeria', 'poc_audit', 'poc_audit_ref_atividade', 29, '_order,midia_id,poster_id,alt_no_uso,id'),
+          ('filantropia_galeria', 'poc_audit', 'poc_audit_ref_atividade', 29, '_order,midia_id,poster_id,alt_no_uso,divulgacao_situacao,divulgacao_finalidade,divulgacao_verificador_id,divulgacao_verificado_em,id'),
+          ('filantropia_tipos_acao', 'poc_audit', 'poc_audit_ref_atividade', 29, '_order,tipo_id'),
           ('patentes', 'poc_patente', 'poc_validar_patente', 19, NULL),
           ('membros', 'poc_patente', 'poc_validar_patente', 23, NULL),
           ('diretoria', 'poc_patente', 'poc_validar_patente', 23, NULL),
@@ -107,6 +132,18 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         )
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('categorias_atividades', 'categorias_atividades_codigo_key', 'UNIQUE (codigo)', NULL),
+          ('tipos_filantropia', 'tipos_filantropia_codigo_key', 'UNIQUE (codigo)', NULL),
+          ('eventos', 'eventos_compromisso_unico', 'UNIQUE (compromisso_id)', NULL),
+          ('filantropia_tipos_acao', 'filantropia_tipos_distintos', 'UNIQUE (_parent_id, tipo_id)', NULL),
+          ('agenda', 'agenda_categoria_id_categorias_atividades_id_fk', 'FOREIGN KEY (categoria_id) REFERENCES categorias_atividades(id) ON DELETE RESTRICT', 'categorias_atividades'),
+          ('eventos', 'eventos_categoria_id_categorias_atividades_id_fk', 'FOREIGN KEY (categoria_id) REFERENCES categorias_atividades(id) ON DELETE RESTRICT', 'categorias_atividades'),
+          ('_agenda_v', '_agenda_v_version_categoria_id_categorias_atividades_id_fk', 'FOREIGN KEY (version_categoria_id) REFERENCES categorias_atividades(id) ON DELETE RESTRICT', 'categorias_atividades'),
+          ('filantropia_tipos_acao', 'filantropia_tipos_acao_tipo_id_tipos_filantropia_id_fk', 'FOREIGN KEY (tipo_id) REFERENCES tipos_filantropia(id) ON DELETE RESTRICT', 'tipos_filantropia'),
+          ('eventos_galeria', 'eventos_galeria_midia_id_midias_id_fk', 'FOREIGN KEY (midia_id) REFERENCES midias(id) ON DELETE RESTRICT', 'midias'),
+          ('eventos_galeria', 'eventos_galeria_poster_id_midias_id_fk', 'FOREIGN KEY (poster_id) REFERENCES midias(id) ON DELETE RESTRICT', 'midias'),
+          ('filantropia_galeria', 'filantropia_galeria_midia_id_midias_id_fk', 'FOREIGN KEY (midia_id) REFERENCES midias(id) ON DELETE RESTRICT', 'midias'),
+          ('filantropia_galeria', 'filantropia_galeria_poster_id_midias_id_fk', 'FOREIGN KEY (poster_id) REFERENCES midias(id) ON DELETE RESTRICT', 'midias'),
           ('patentes', 'patentes_codigo_key', 'UNIQUE (codigo)', NULL),
           ('membros', 'membros_id_regional', 'UNIQUE (id, regional_id)', NULL),
           ('membros', 'membros_patente_id_fkey', 'FOREIGN KEY (patente_id) REFERENCES patentes(id)', 'patentes'),
@@ -166,7 +203,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_security_witness(text,text)', true), ('poc_security_arm_mac(jsonb)', true),
           ('poc_security_assert_key(text,text)', true), ('poc_security_lock_intent(uuid,text)', true),
           ('poc_lock_backup()', true), ('poc_require_security_barrier()', true),
-          ('poc_validar_patente()', false), ('poc_audit_mutation()', false), ('poc_keep_audit()', false)
+          ('poc_validar_patente()', false), ('poc_validar_catalogo_atividade()', false),
+          ('poc_escopo_atividade()', false), ('poc_audit_ref_atividade()', false), ('poc_audit_mutation()', false), ('poc_keep_audit()', false)
         ) AS expected(signature, privileged)
         WHERE NOT EXISTS (
           SELECT FROM pg_catalog.pg_proc p
@@ -202,7 +240,14 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         OR has_database_privilege(r.oid, current_database(), 'CREATE, TEMP')
         OR has_schema_privilege(r.oid, 'ospapas_private', 'USAGE')
         OR has_parameter_privilege(r.oid, 'session_replication_role', 'SET')
-        OR has_table_privilege(r.oid, 'public.patentes', 'DELETE, TRUNCATE, TRIGGER')
+        OR EXISTS (
+          SELECT FROM unnest(ARRAY['patentes','categorias_atividades','tipos_filantropia','filantropia']) AS name
+          WHERE has_table_privilege(r.oid, 'public.' || name, 'DELETE, TRUNCATE, TRIGGER')
+        )
+        OR EXISTS (
+          SELECT FROM unnest(ARRAY['eventos_galeria','filantropia_galeria','filantropia_tipos_acao']) AS name
+          WHERE has_table_privilege(r.oid, 'public.' || name, 'TRUNCATE, TRIGGER')
+        )
         OR has_table_privilege(r.oid, 'public.poc_audit', 'UPDATE, DELETE, TRUNCATE, TRIGGER')
         OR EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
         OR EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND m.admin_option)

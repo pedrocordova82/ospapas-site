@@ -26,3 +26,10 @@ export function approvedPhoto(
   if (!validAlt(alt)) return
   return { source: image.otimizado, alt: alt.trim() }
 }
+
+export function isApprovedVideo(doc: Record<string, unknown> | null | undefined, regional: number | undefined) {
+  return doc?.tipo === 'video' && doc.fase === 'pronta' && doc.publicado === true &&
+    relationID(doc.regional) === regional && typeof doc.digest === 'string' && /^[0-9a-f]{64}$/.test(doc.digest) &&
+    typeof doc.otimizado === 'string' && Boolean(doc.otimizado.trim()) &&
+    (doc.posterior != null || (typeof doc.poster === 'string' && Boolean(doc.poster.trim())))
+}
