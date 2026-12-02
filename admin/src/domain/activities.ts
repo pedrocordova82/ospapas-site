@@ -62,7 +62,10 @@ const present = (v: unknown) => typeof v === 'string' && v.trim().length > 0
 const hash = (values: unknown[]) => createHash('sha256').update(JSON.stringify(values)).digest('hex')
 const group = (value: unknown): RecordData => value && typeof value === 'object' && !Array.isArray(value) ? value as RecordData : {}
 const entries = (value: unknown): RecordData[] => Array.isArray(value) ? value.map(group) : []
-const indicators = (doc: RecordData) => [doc.impacto || null, doc.quantidadeBeneficiarios ?? null, doc.publicoAtendidoInstituicao ?? null]
+const indicators = (doc: RecordData) => [
+  present(doc.impacto) ? doc.impacto : null, doc.quantidadeBeneficiarios ?? null, doc.publicoAtendidoInstituicao ?? null,
+]
+const clearedVerification = { evidencia: null, assinatura: null, verificador: null, verificadoEm: null }
 const invalid = (message: string): never => { throw new APIError(message, 400) }
 
 async function lockMedia(req: PayloadRequest, id: number) {
@@ -176,28 +179,42 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
     if (entry?.permitido !== true) invalid('Informe uma categoria ativa e aplicável ao módulo.')
   }
   const regional = relationID(doc.regional)
-  if ('galeria' in data) {
-    data.galeria = await Promise.all(entries(data.galeria).map(async (row) => {
-      rejectNested(row.midia)
-      rejectNested(row.poster)
+  const gallerySubmitted = Object.hasOwn(data, 'galeria')
+  const contextChanged = domain === 'filantropia' && Boolean(originalDoc?.id) &&
+    (regional !== relationID(originalDoc?.regional) ||
+      (doc.responsabilidadeRegional === true) !== (originalDoc?.responsabilidadeRegional === true))
+  if (gallerySubmitted || (contextChanged && entries(doc.galeria).length > 0)) {
+    const previousRows = new Map(entries(originalDoc?.galeria).map(row => [row.id, row]))
+    data.galeria = await Promise.all(entries(doc.galeria).map(async (row) => {
+      if (gallerySubmitted) {
+        rejectNested(row.midia)
+        rejectNested(row.poster)
+      }
       const version = await inspectMedia(req, row, regional, false)
       if (domain !== 'filantropia') return row
-      const grant = group(row.divulgacao)
-      const previous = group(entries(originalDoc?.galeria).find(item => item.id === row.id)?.divulgacao)
-      if (grant.situacao === 'revogada') return { ...row, divulgacao: { ...previous, situacao: 'revogada' } }
+      const grant = gallerySubmitted ? group(row.divulgacao) : {}
+      const previousRow = previousRows.get(row.id)
+      const previous = group(previousRow?.divulgacao)
       if (grant.situacao === 'autorizada' && grant.verificar === true) {
         if (!originalDoc?.id || grant.finalidade !== 'site_institucional') invalid('Salve a ação e informe a finalidade antes de autorizar a divulgação.')
         return { ...row, divulgacao: { ...verified(req, grant.evidencia, hash([originalDoc.id, regional, grant.finalidade, version])),
           finalidade: grant.finalidade, situacao: 'autorizada' } }
       }
-      return { ...row, divulgacao: grant.situacao === 'pendente' || Object.keys(previous).length === 0 ? { situacao: 'pendente' } : previous }
+      if (grant.situacao === 'revogada' || previous.situacao === 'revogada') {
+        return { ...row, divulgacao: { ...clearedVerification, finalidade: previous.finalidade ?? null, situacao: 'revogada' } }
+      }
+      if (previous.situacao === 'autorizada' && grant.situacao !== 'pendente' && !contextChanged &&
+          (grant.finalidade === undefined || grant.finalidade === previous.finalidade) &&
+          relationID(row.midia) === relationID(previousRow?.midia) &&
+          relationID(row.poster) === relationID(previousRow?.poster) &&
+          previous.assinatura === hash([originalDoc?.id, regional, previous.finalidade, version])) {
+        return { ...row, divulgacao: previous }
+      }
+      return { ...row, divulgacao: { ...clearedVerification, finalidade: null, situacao: 'pendente' } }
     }))
     doc.galeria = data.galeria
   }
   if (domain === 'filantropia') {
-    if (regional !== relationID(originalDoc?.regional) && !('galeria' in data)) {
-      for (const row of entries(doc.galeria)) await inspectMedia(req, row, regional, false)
-    }
     const trx = await session(req)
     if (!trx) throw new APIError('Validação exige transação.', 409)
     const types = entries(doc.tiposAcao).map(row => {
@@ -213,11 +230,11 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
     for (const quantity of [doc.quantidadeBeneficiarios, doc.publicoAtendidoInstituicao]) {
       if (quantity != null && (!Number.isSafeInteger(quantity) || Number(quantity) < 0)) invalid('Informe uma quantidade inteira não negativa.')
     }
-    if ('confirmacao' in data) {
-      const input = group(data.confirmacao)
-      data.confirmacao = input.verificar === true
-        ? verified(req, input.evidencia, hash(indicators(doc))) : group(originalDoc?.confirmacao)
-    }
+    const input = group(data.confirmacao)
+    const signature = hash(indicators(doc))
+    if (input.verificar === true) data.confirmacao = verified(req, input.evidencia, signature)
+    else if (signature !== hash(indicators(originalDoc ?? {}))) data.confirmacao = clearedVerification
+    else if ('confirmacao' in data) data.confirmacao = group(originalDoc?.confirmacao)
   }
   if (domain === 'agenda' && data._status === 'published' && doc.ativo !== false) {
     const issue = await activityPublicationIssue(req, domain, doc)

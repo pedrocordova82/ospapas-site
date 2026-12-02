@@ -240,6 +240,11 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
       poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem')`,
       `CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
       poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem','titulo','alt_no_uso')`],
+    [`CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON agenda FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','_status','capa_midia_id','categoria_id','situacao','periodo','horario','alt_no_uso','destaque')`,
+      `CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON agenda FOR EACH ROW EXECUTE FUNCTION
+      poc_audit_mutation('ativo','regional_id','_status','capa_midia_id','categoria_id','situacao','periodo','horario','alt_no_uso','destaque',
+        'titulo','organizador','descricao','local')`],
     ['ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (id)',
       'ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (compromisso_id)'],
     ['ALTER TABLE filantropia_galeria DISABLE TRIGGER poc_audit', 'ALTER TABLE filantropia_galeria ENABLE TRIGGER poc_audit'],

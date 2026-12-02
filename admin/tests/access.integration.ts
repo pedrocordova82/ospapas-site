@@ -411,10 +411,32 @@ test('Filantropia é privada do Geral e exige nova confirmação quando os indic
   const evidence = { verificar: true, evidencia: 'confirmacao_interna_ficticia' }
   await write(path, geral, { quantidadeBeneficiarios: 5, publicoAtendidoInstituicao: 280, confirmacao: evidence })
   await json(await validate())
-  await write(path, geral, { quantidadeBeneficiarios: 6 })
+  await write(path, geral, { descricao: 'Revisão editorial sem alterar indicadores' })
+  await json(await validate())
+  const changed = await write(path, geral, { quantidadeBeneficiarios: 6 })
+  assert.equal((changed.confirmacao as Doc).verificadoEm, null)
+  assert.equal((changed.confirmacao as Doc).evidencia, null)
+  await denied(await validate(), [400])
+  await write(path, geral, { quantidadeBeneficiarios: 5 })
   await denied(await validate(), [400])
   await write(path, geral, { confirmacao: evidence })
   await json(await validate())
+  await write(path, geral, { quantidadeBeneficiarios: null })
+  await denied(await validate(), [400])
+  await write(path, geral, { quantidadeBeneficiarios: 5 })
+  await denied(await validate(), [400])
+  await write(path, geral, { quantidadeBeneficiarios: 7, confirmacao: evidence })
+  await json(await validate())
+  const { rows: [invalidation] } = await mediaPool(payload).query(`
+    SELECT anterior, novo, operador, regional, correlacao FROM poc_audit
+    WHERE entidade = 'filantropia' AND registro = $1 AND novo->>'quantidade_beneficiarios' = '6'
+  `, [String(action.id)])
+  assert.equal(invalidation.anterior.quantidade_beneficiarios, 5)
+  assert.ok(invalidation.anterior.confirmacao_verificado_em)
+  assert.equal(invalidation.novo.confirmacao_verificado_em, null)
+  assert.equal(invalidation.operador, geral.user.id)
+  assert.equal(invalidation.regional, df.id)
+  assert.ok(invalidation.correlacao)
   const audit = await json<{ eventos: object[] }>(await api('auditoria', geral))
   assert.doesNotMatch(JSON.stringify(audit), /confirmacao_interna_ficticia/)
   const regionalAudit = await json<{ eventos: { entidade: string }[] }>(await api('auditoria', brasilia))
@@ -452,20 +474,129 @@ test('divulgação de mídia exige verificação explícita por uso, versão e a
   const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'uso_interno_ficticio' }
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
   await json(await validate())
+  const recorded = (await json<Doc>(await api(path, geral))).galeria as Doc[]
   await pool.query("UPDATE midias SET otimizado = 'fixture/nova-versao' WHERE id = $1", [assets[0]])
+  await denied(await validate(), [400])
+  const invalidatedVersion = await write(path, geral, { galeria: [{ id: item.id, midia: assets[0] }] })
+  assert.equal(((invalidatedVersion.galeria as Doc[])[0].divulgacao as Doc).situacao, 'pendente')
+  await pool.query("UPDATE midias SET otimizado = 'fixture/b/otimizado' WHERE id = $1", [assets[0]])
   await denied(await validate(), [400])
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
   await json(await validate())
-  const clone = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0], divulgacao: { ...grant, verificar: false } }] }, true)
+  const clone = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0], divulgacao: recorded[0].divulgacao }] }, true)
   await denied(await api(`filantropia/${clone.id}/validar-publicacao`, geral, 'POST'), [400])
+  await write(path, geral, { descricao: 'Revisão editorial com mesma divulgação' })
+  await json(await validate())
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], altNoUso: describe }] })
+  await json(await validate())
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[1] }] })
+  await denied(await validate(), [400])
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0] }] })
   await denied(await validate(), [400])
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
   await json(await validate())
   await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: { situacao: 'revogada' } }] })
   await denied(await validate(), [400])
+  const edited = await write(path, geral, {
+    galeria: [{ id: item.id, midia: assets[1], altNoUso: describe, divulgacao: { situacao: 'autorizada', finalidade: 'site_institucional' } }],
+  })
+  assert.equal(((edited.galeria as Doc[])[0].divulgacao as Doc).situacao, 'revogada')
+  await denied(await validate(), [400])
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
+  await json(await validate())
+  const { rows: [revocation] } = await pool.query(`
+    SELECT novo, operador, correlacao FROM poc_audit WHERE entidade = 'filantropia_galeria'
+      AND registro = $1 AND novo->>'divulgacao_situacao' = 'revogada'
+  `, [String(action.id)])
+  assert.equal(revocation.novo.id, item.id)
+  assert.equal(revocation.novo.divulgacao_verificador_id, null)
+  assert.equal(revocation.operador, geral.user.id)
+  assert.ok(revocation.correlacao)
   const audit = await json<{ eventos: object[] }>(await api('auditoria', geral))
   assert.doesNotMatch(JSON.stringify(audit), /uso_interno_ficticio|divulgacao_assinatura|divulgacao_evidencia/)
+})
+
+test('troca de pôster, finalidade ou contexto invalida a autorização da galeria', async () => {
+  const pool = mediaPool(payload)
+  const { rows: assets } = await pool.query<{ id: number }>(`
+    INSERT INTO midias (uuid,arquivo,tipo,tamanho,operador,regional_id,fase,publicado,digest,alt,otimizado,poster)
+    VALUES ($1,'video.mp4','video',20,$4,$5,'pronta',true,repeat('a',64),NULL,'fixture/video','fixture/poster'),
+           ($2,'poster-a.jpg','imagem',20,$4,$5,'pronta',true,repeat('b',64),'Pôster do vídeo A','fixture/poster-a',NULL),
+           ($3,'poster-b.jpg','imagem',20,$4,$5,'pronta',true,repeat('c',64),'Pôster do vídeo B','fixture/poster-b',NULL)
+    RETURNING id
+  `, [randomUUID(), randomUUID(), randomUUID(), geral.user.id, df.id])
+  const [video, firstPoster, secondPoster] = assets
+  const action = await write('filantropia', geral, {
+    titulo: 'Contexto fictício', cidade: 'Cidade fictícia', estado: 'DF', descricao: 'Ação com vídeo',
+    periodo: { inicio: { ano: 1981 } }, apresentacao: 'historica', regional: df.id,
+    galeria: [{ midia: video.id, poster: firstPoster.id }],
+  }, true)
+  const path = `filantropia/${action.id}`
+  const validate = () => api(path + '/validar-publicacao', geral, 'POST')
+  const { id } = (action.galeria as Doc[])[0]
+  const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'poster_verificado' }
+  const save = (poster: number, divulgacao?: object) =>
+    write(path, geral, { galeria: [{ id, midia: video.id, poster, divulgacao }] })
+
+  await save(firstPoster.id, grant)
+  await json(await validate())
+  await save(secondPoster.id)
+  await denied(await validate(), [400])
+  await save(firstPoster.id)
+  await denied(await validate(), [400])
+  await save(firstPoster.id, grant)
+  await json(await validate())
+  await save(firstPoster.id, { finalidade: null })
+  await denied(await validate(), [400])
+  await save(firstPoster.id, { finalidade: 'site_institucional' })
+  await denied(await validate(), [400])
+  await save(firstPoster.id, grant)
+  await write(path, geral, { responsabilidadeRegional: true })
+  await denied(await validate(), [400])
+  await write(path, geral, { responsabilidadeRegional: false })
+  await denied(await validate(), [400])
+  await save(firstPoster.id, grant)
+  await json(await validate())
+})
+
+test('auditoria registra alterações editoriais isoladas e omite URLs privadas e evidências', async () => {
+  const agenda = await write('agenda', brasilia, approvedAgenda, true)
+  const event = await write('eventos', brasilia, {}, true)
+  const action = await write('filantropia', geral, { regional: df.id }, true)
+  const pool = mediaPool(payload)
+  const correlations = new Set<string>()
+  for (const spec of [
+    { domain: 'agenda', doc: agenda, user: brasilia, fields: ['titulo', 'organizador', 'descricao', 'local'] },
+    { domain: 'eventos', doc: event, user: brasilia, fields: ['titulo', 'descricao', 'local', 'cidade', 'estado'] },
+    { domain: 'filantropia', doc: action, user: geral,
+      fields: ['titulo', 'descricao', 'cidade', 'estado', 'instituicao', 'responsabilidadeRegional'] },
+  ]) {
+    const path = `${spec.domain}/${spec.doc.id}`
+    for (const field of spec.fields) {
+      const name = field === 'responsabilidadeRegional' ? 'responsabilidade_regional' : field
+      const previous = field === 'responsabilidadeRegional' ? false : `${field} anterior`
+      const value = field === 'responsabilidadeRegional' ? true : `${field} revisado`
+      await write(path, spec.user, { [field]: previous })
+      await write(path, spec.user, { [field]: value })
+      const { rows: [row] } = await pool.query(`
+        SELECT anterior, novo, operador, regional, correlacao FROM poc_audit
+        WHERE entidade = $1 AND registro = $2 AND anterior->$3::text = $4::jsonb AND novo->$3::text = $5::jsonb
+      `, [spec.domain, String(spec.doc.id), name, JSON.stringify(previous), JSON.stringify(value)])
+      assert.ok(row, `Auditoria de ${spec.domain}.${name}`)
+      assert.equal(row.operador, spec.user.user.id)
+      assert.equal(row.regional, df.id)
+      assert.ok(row.correlacao)
+      assert.ok(!correlations.has(row.correlacao))
+      correlations.add(row.correlacao)
+      assert.deepEqual(Object.keys(row.novo).filter(key => JSON.stringify(row.anterior[key]) !== JSON.stringify(row.novo[key])), [name])
+    }
+  }
+  const link = 'https://example.invalid/arquivo-privado?token=chave_ficticia'
+  await write(`agenda/${agenda.id}`, brasilia, { linkExterno: link, linkMapa: link })
+  const { rows } = await pool.query("SELECT anterior, novo FROM poc_audit WHERE entidade = 'agenda' AND registro = $1", [String(agenda.id)])
+  assert.doesNotMatch(JSON.stringify(rows), /link_externo|link_mapa|chave_ficticia|arquivo-privado/)
+  const audit = await json<{ eventos: { entidade: string }[] }>(await api('auditoria', brasilia))
+  assert.ok(audit.eventos.every(row => !row.entidade.startsWith('filantropia')))
 })
 
 test('Conta regional só consulta a si e pode trocar a própria senha', async () => {

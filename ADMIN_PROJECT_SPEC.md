@@ -146,7 +146,7 @@ Identificar o âmbito nacional ou a titularidade regional de cada mídia e prote
 
 ### RF-11 — Auditoria e histórico
 
-Registrar as operações administrativas relevantes com usuário responsável, data e hora, operação, entidade e registro afetados, titularidade regional quando aplicável e valores anteriores e novos quando pertinentes. Incluir publicação e restauração. Proteger a trilha contra alterações ou exclusões ordinárias e excluir senhas, tokens e segredos dos registros. Restringir a consulta regional aos registros autorizados da unidade. Permitir restauração de conteúdo conforme a autorização vigente.
+Registrar as operações administrativas relevantes com usuário responsável, data e hora, operação, entidade e registro afetados, titularidade regional quando aplicável e valores anteriores e novos quando pertinentes. Incluir publicação e restauração. Proteger a trilha contra alterações ou exclusões ordinárias e excluir senhas, tokens e segredos dos registros. Restringir a consulta regional aos registros autorizados da unidade. Exigir versionamento editorial individual e restauração autorizada de revisões. Eventos e Filantropia ainda aguardam essa entrega. A 04C.06 deve verificar suas pendências e dependências, e a implementação completa é obrigatória na etapa de Auditoria e homologação. A auditoria de operações e a recuperação de backups cobrem finalidades próprias.
 
 ### RF-12 — Publicação de conteúdos
 
@@ -158,7 +158,7 @@ Registrar as operações administrativas relevantes com usuário responsável, d
 6. Sincronizar automaticamente o conteúdo público.
 7. Informar o estado e o resultado da publicação.
 
-Manter rascunhos, prévias e mídias privadas fora do acesso público. Publicar conteúdo regional autorizado diretamente e atualizar o site sem operação manual no GitHub. Em caso de falha, manter a versão pública anterior e permitir nova tentativa. Detectar conflitos de edição concorrente e proteger contra sobrescrita acidental. Permitir despublicar e restaurar conteúdo sob autorização. Manter o site público disponível durante indisponibilidade do portal. A Etapa 02 definirá a infraestrutura e o mecanismo de sincronização.
+Manter rascunhos, prévias e mídias privadas fora do acesso público. Publicar conteúdo regional autorizado diretamente e atualizar o site sem operação manual no GitHub. Em caso de falha, manter a versão pública anterior e permitir nova tentativa. Detectar conflitos de edição concorrente e proteger contra sobrescrita acidental. Permitir despublicar e restaurar conteúdo sob autorização. Manter o site público disponível durante indisponibilidade do portal. A Etapa 02 definirá a infraestrutura e o mecanismo de sincronização. No recorte 04C.04, novas projeções de Agenda, Eventos e Filantropia aguardam evolução coordenada do contrato público. A restauração editorial individual continua pendente para Eventos e Filantropia.
 
 ## 5. Catálogo de regras de negócio
 
