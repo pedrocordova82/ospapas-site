@@ -216,7 +216,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM (VALUES
           ('poc_geracao_midia()', '226cd5b9a5b634d96079e8c1b1949b41dd660565c20fb272b4e337c35d64cdb7'),
           ('poc_versao_midia_imutavel()', '5724066e8b869b29c9495a079b226e76cc02013472fcc008296fab8416c87eb0'),
-          ('poc_confirmar_versao_midia(integer,text,bigint,jsonb)', 'de216eff2c1fe5d69f750381ecb89e690853bb9e77415a9fdbf59cf9973b6b8d')
+          ('poc_confirmar_versao_midia(integer,text,bigint,jsonb)', '58364e11729e276311e83791d52c1d3ad53c1aa90735605880104bee46329390')
         ) AS expected(signature, digest)
         WHERE NOT EXISTS (
           SELECT FROM pg_catalog.pg_proc p
@@ -227,7 +227,17 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM pg_catalog.pg_class
         WHERE oid = 'public.midias_vigentes'::regclass AND relkind = 'v'
           AND reloptions @> ARRAY['security_invoker=true']
-          AND pg_get_viewdef(oid) LIKE '%midias_versoes%versao_atual%IS DISTINCT FROM%'
+          AND encode(sha256(convert_to(pg_get_viewdef(oid, true), 'UTF8')), 'hex') =
+            '1d2bb26d19c82345e15a93d95a89e8dc336a2a38b0d7129eecc7ae635b82c0ff'
+      ) AND EXISTS (
+        SELECT FROM pg_catalog.pg_proc p
+        WHERE p.oid = to_regprocedure('public.poc_confirmar_versao_midia(integer,text,bigint,jsonb)')
+          AND has_function_privilege(session_user, p.oid, 'EXECUTE')
+          AND NOT EXISTS (
+            SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+            WHERE acl.grantee <> p.proowner
+              AND (acl.grantee <> 'ospapas_runtime'::regrole OR acl.is_grantable)
+          )
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
           ('poc_confirmar_versao_midia(integer,text,bigint,jsonb)', true),

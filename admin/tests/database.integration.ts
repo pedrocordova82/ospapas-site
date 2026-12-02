@@ -505,3 +505,30 @@ test('migração da 04C.04 preserva mídias prontas e incompletas sem inventar v
   assert.equal(await query(run, 'SELECT count(*) FROM midias_versoes'), '0')
   assert.equal(await query(run, 'SELECT count(*) FROM midias WHERE versao_atual IS NULL'), '2')
 })
+
+test('prontidão exige a definição integral da view de mídia e o EXECUTE restrito', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'view-midias-')))
+  const definition = await query(run, "SELECT pg_get_viewdef('public.midias_vigentes'::regclass, false)")
+  const view = (body: string, security = true) => `CREATE OR REPLACE VIEW public.midias_vigentes
+    WITH (security_invoker=${security}) AS ${body}`
+  const changes = [
+    definition.replace('v.midia_id = m.id', 'v.midia_id = v.midia_id'),
+    definition.replace('(m.otimizado)::text IS DISTINCT FROM', '(m.miniatura)::text IS DISTINCT FROM'),
+    definition.replace('m.largura IS DISTINCT FROM', 'm.altura IS DISTINCT FROM'),
+  ]
+  assert.ok(changes.every(text => text !== definition))
+  const confirm = 'FUNCTION public.poc_confirmar_versao_midia(integer,text,bigint,jsonb)'
+  for (const [alter, restore] of [
+    ...changes.map(body => [view(body), view(definition)]),
+    [view(definition, false), view(definition)],
+    [`GRANT EXECUTE ON ${confirm} TO PUBLIC`, `REVOKE EXECUTE ON ${confirm} FROM PUBLIC`],
+  ]) {
+    await query(run, alter)
+    try {
+      await assert.rejects(startup(source), /estruturas e migrações exigidas/)
+    } finally {
+      await query(run, restore)
+    }
+    await startup(source)
+  }
+})

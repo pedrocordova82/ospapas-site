@@ -2,7 +2,7 @@ import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
-import { createHash, randomBytes } from 'node:crypto'
+import { createHash, randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { cp, mkdtemp, readFile, readdir, rm, utimes, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -16,7 +16,8 @@ import sharp from 'sharp'
 import config from '../src/payload.config.ts'
 import { mediaPool, MiB, originalKey, limits } from '../src/media/model.ts'
 import { closeStorage, fetchObject, storage, storeFile } from '../src/media/storage.ts'
-import { confirmVersion, workerAudit } from '../src/media/versions.ts'
+import { confirmVersion, workerAudit, type MediaFiles } from '../src/media/versions.ts'
+import { securityProof } from '../src/security/database-proof.ts'
 import { workOnce } from '../src/media/worker.ts'
 import { DeleteObjectCommand, type PutObjectCommandInput } from '@aws-sdk/client-s3'
 
@@ -642,6 +643,10 @@ test('conciliação legada exige objetos verificáveis e não duplica a versão'
   await pool.query(`UPDATE midias SET fase='pronta',otimizado=$2,miniatura=$3,largura=$4,altura=$5,tentativa=1 WHERE id=$1`,
     [asset.id, optimized, thumbnail, width, height])
   const path = `midias/${asset.uuid}/reconciliar-versao`
+  const legacy = await status(await download(asset, df), [200])
+  assert.equal(legacy.headers.get('X-Versao-Previa'), 'legada')
+  await legacy.arrayBuffer()
+  assert.equal((await persisted(asset)).versao_atual, null)
   await status(await api(`midias/${asset.uuid}/publicar`, df, 'POST', { alt: 'Imagem legada de teste' }), [409])
   await status(await api(path, df, 'POST'), [403])
   await status(await api(path, geral, 'POST'), [409])
@@ -649,6 +654,9 @@ test('conciliação legada exige objetos verificáveis e não duplica a versão'
   await storeFile(thumbnail, source, 'image/webp')
   const confirmed = await json<{ versaoAtual: string }>(await api(path, geral, 'POST'))
   assert.equal((await persisted(asset)).versao_atual, confirmed.versaoAtual)
+  const versioned = await status(await download(asset, df), [200])
+  assert.equal(versioned.headers.get('X-Versao-Previa'), 'confirmada')
+  await versioned.arrayBuffer()
   const { rows } = await pool.query('SELECT sequencia, origem_operacao FROM midias_versoes WHERE midia_id=$1', [asset.id])
   assert.deepEqual(rows, [{ sequencia: 1, origem_operacao: 'reconciliar' }])
   await status(await api(path, geral, 'POST'), [409])
@@ -739,4 +747,129 @@ test('falha na troca da versão reverte inserção e permite recuperar a tentati
   assert.deepEqual(rows, [{ sequencia: 1 }])
   await assert.rejects(fetchObject(`privado/derivados/${asset.uuid}/1/otimizado`), { name: 'NoSuchKey' })
   assert.ok((await fetchObject(current.otimizado)).Body)
+})
+
+async function reviewVideo(name: string) {
+  const path = join(dir, name + '.mp4')
+  await exec('ffmpeg', ['-nostdin', '-loglevel', 'error', '-f', 'lavfi', '-i', 'testsrc2=size=64x48:rate=10',
+    '-t', '1', '-threads', '2', '-c:v', 'libx264', '-pix_fmt', 'yuv420p', path])
+  const bytes = await readFile(path)
+  const asset = await upload(df, await reserve(df, name + '.mp4', bytes.length, 'video'), bytes)
+  await workOnce(payload)
+  const row = await persisted(asset)
+  assert.equal(row.fase, 'pronta')
+  return row
+}
+
+test('prévia confirmada exige a versão fixada do pôster e mantém Range dos derivados', async () => {
+  const movie = await reviewVideo('previa')
+  const picture = await upload(df, await reserve(df, 'poster-previa.png', png.length), png)
+  await workOnce(payload)
+  const pool = mediaPool(payload)
+  const setPoster = () => api(`midias/${movie.uuid}/poster`, df, 'POST', { imagem: picture.id })
+  await status(await setPoster(), [200])
+  const original = await persisted(picture)
+  assert.equal(hash(await readAsset(movie, df, 'poster')), hash(await readAsset(picture, df)))
+
+  // Simula nova versão da imagem pelo worker enquanto o vídeo mantém a referência antiga.
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [picture.id])
+  await workOnce(payload)
+  const replacement = await persisted(picture)
+  assert.notEqual(replacement.versao_atual, original.versao_atual)
+  await status(await download(movie, df, 'poster'), [404])
+  await status(await download(movie, rj, 'poster'), [404])
+  await status(await setPoster(), [200])
+  assert.equal(hash(await readAsset(movie, df, 'poster')), hash(await readAsset(picture, df)))
+
+  const full = await readAsset(movie, df)
+  const partial = await status(await download(movie, df, 'otimizado', { Range: 'bytes=0-31' }), [206])
+  assert.equal(partial.headers.get('Content-Range'), `bytes 0-31/${full.length}`)
+  assert.equal(partial.headers.get('X-Versao-Previa'), 'confirmada')
+  assert.deepEqual(Buffer.from(await partial.arrayBuffer()), full.subarray(0, 32))
+  await status(await download(movie, rj, 'otimizado', { Range: 'bytes=0-31' }), [404])
+
+  for (const field of ['otimizado', 'miniatura'] as const) {
+    await pool.query(`UPDATE midias SET ${field}=$2 WHERE id=$1`, [movie.id, replacement.otimizado])
+    try {
+      await status(await download(movie, df, field), [404])
+    } finally {
+      await pool.query(`UPDATE midias SET ${field}=$2 WHERE id=$1`, [movie.id, movie[field]])
+    }
+  }
+})
+
+test('confirmação SQL restringe tentativa, reutilização exata, autoridade e barreiras', async () => {
+  const movie = await reviewVideo('protecao-confirmacao')
+  const pool = mediaPool(payload)
+  const { rows: [previous] } = await pool.query<{ arquivos: MediaFiles; duracao: string }>(
+    'SELECT arquivos,duracao FROM midias_versoes WHERE id=$1', [movie.versao_atual],
+  )
+  const { rows: [foreignAccount] } = await pool.query<{ id: number }>(
+    'SELECT id FROM users WHERE regional_id=$1 AND ativo', [rjUnit.id],
+  )
+  assert.ok(previous.arquivos.poster)
+  const attempt = Number(movie.tentativa) + 1
+  const poster = { ...previous.arquivos.poster, chave: `privado/derivados/${movie.uuid}/${attempt}/poster` }
+  const posterFile = join(dir, 'poster-confirmacao.webp')
+  await writeFile(posterFile, Buffer.from(await (await fetchObject(movie.poster)).Body!.transformToByteArray()))
+  await storeFile(poster.chave, posterFile, 'image/webp')
+  const args = { largura: Number(movie.largura), altura: Number(movie.altura), duracao: Number(previous.duracao),
+    tentativa: attempt, arquivos: { ...previous.arquivos, poster, miniatura: poster } }
+
+  const client = await pool.connect()
+  const owner = await connectFixture(payload, 'DATABASE_MIGRATION_URL')
+  const schedule = async (second: number | null) => {
+    const { rows: [row] } = await client.query<Stored>(`
+      UPDATE midias SET fase='processando', tentativa=$2, segundo=$3, expira=now()+interval '1 minute'
+      WHERE id=$1 RETURNING *
+    `, [movie.id, attempt, second])
+    return row
+  }
+  try {
+    await owner.query('UPDATE poc_recovery_guard SET bloqueado=true WHERE id=1')
+    try {
+      await client.query('BEGIN')
+      const row = await schedule(0)
+      await workerAudit(client, row.operador_processamento, 'dev')
+      assert.equal(await confirmVersion(client, row, 'processar', args), null)
+    } finally {
+      await client.query('ROLLBACK')
+      await owner.query('UPDATE poc_recovery_guard SET bloqueado=false WHERE id=1')
+    }
+
+    await client.query('BEGIN')
+    const full = await schedule(null)
+    await workerAudit(client, full.operador_processamento, 'dev')
+    assert.equal(await confirmVersion(client, full, 'processar', args), null)
+    const current = await schedule(0)
+    await workerAudit(client, foreignAccount.id, 'dev')
+    assert.equal(await confirmVersion(client, current, 'processar', args), null)
+    await workerAudit(client, current.operador_processamento, 'dev')
+    assert.equal(await confirmVersion(client, current, 'processar', { ...args, tentativa: attempt - 1 }), null)
+    assert.equal(await confirmVersion(client, current, 'processar', { ...args, arquivos: previous.arquivos }), null)
+    for (const invalid of [{ sha256: 'f'.repeat(64) }, { tamanho: args.arquivos.otimizado.tamanho + 1 }]) {
+      const files = { ...args.arquivos, otimizado: { ...args.arquivos.otimizado, ...invalid } }
+      assert.equal(await confirmVersion(client, current, 'processar', { ...args, arquivos: files }), null)
+    }
+
+    await client.query('SAVEPOINT antes_intencao')
+    const intent = await client.query<{ accepted: boolean }>(
+      'SELECT public.poc_security_apply($1,$2) AS accepted',
+      securityProof(['register', randomUUID(), randomUUID(), 'dev', 'midias', movie.id]),
+    )
+    assert.equal(intent.rows[0].accepted, true)
+    await workerAudit(client, current.operador_processamento, 'hml')
+    assert.equal(await confirmVersion(client, current, 'processar', args), null)
+    await client.query('ROLLBACK TO SAVEPOINT antes_intencao')
+    const confirmed = await confirmVersion(client, current, 'processar', args)
+    assert.ok(confirmed)
+    assert.equal(await confirmVersion(client, current, 'processar', args), null)
+    const { rows } = await client.query('SELECT sequencia,anterior,arquivos FROM midias_versoes WHERE id=$1', [confirmed])
+    assert.deepEqual(rows, [{ sequencia: 2, anterior: movie.versao_atual, arquivos: args.arquivos }])
+    await client.query('COMMIT')
+  } finally {
+    await client.query('ROLLBACK')
+    client.release()
+    await owner.end()
+  }
 })
