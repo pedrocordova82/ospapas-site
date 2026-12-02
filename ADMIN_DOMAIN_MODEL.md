@@ -156,6 +156,14 @@ Geral administra conforme a matriz de acesso. Regional usa e gerencia mídias e 
 | Galeria. Contexto e itens | `galerias`*, `itens`* grupos ordenados, `midia`* relação, `ordem`* inteiro | O conforme domínio. Se houver item, exige uma mídia autorizada e posição. A titularidade deriva do contexto e é verificada em todos os usos. Identidade própria de galeria apenas se necessária à reutilização. | Pub para itens autorizados, Adm para contexto e edição · RF-09, RN-08, RN-15 |
 | Integridade de usos e retenção | `referencias`* projeção de relações ativas, rascunhos e revisões; autorização de uso restrita | S. Impedir descarte com referência atual ou retida. Retirar publicação segundo autorização vigente. Revogação urgente pelo Geral preserva as evidências e bloqueia reintrodução por rollback. Retenção e exclusão controlada aguardam definição. | Rest · RN-15, RN-20, RN-22 |
 
+A 04C.05.01 mantém IDs, UUIDs, titularidade, autoria e estado operacional em `midias`. `midias_versoes` guarda UUID próprio, sequência por mídia, predecessor, metadados técnicos, verificador, data, correlação e chaves privadas com SHA-256 e tamanho por arquivo. Uma versão de vídeo com pôster personalizado fixa também o UUID da versão da imagem. A chave composta impede que a versão vigente pertença a outra mídia. As versões confirmadas têm proteção SQL contra alteração e exclusão ordinárias.
+
+O worker valida os bytes e confirma versão e ponteiro em uma transação. A função SQL confere autoridade, geração, prazo da tentativa, quarentena e ausência de intenções de segurança pendentes. Novos derivados pertencem à tentativa vigente. Uma troca apenas de pôster pode reutilizar o derivado do próprio vídeo quando chave, SHA-256 e tamanho correspondem à versão confirmada anterior. A prévia de mídia versionada segue as referências confirmadas, inclusive a versão fixada para o pôster. A leitura legada é identificada separadamente.
+
+Os registros de versão em PostgreSQL são imutáveis no fluxo ordinário. SHA-256 comprova a correspondência dos bytes quando recalculado. A função SQL compara as provas declaradas e as referências, enquanto a aplicação verifica fisicamente os objetos. O comprometimento do processo ou da credencial SQL do runtime pode produzir provas ou autoria declaradas falsas. A integridade física depende também da identidade durável e da proteção do objeto no armazenamento.
+
+A geração monotônica invalida as verificações de Filantropia mesmo quando metadados técnicos voltam aos valores anteriores. A verificação vincula identidade e geração da mídia e do pôster, e os rótulos administrativos preservam versão e geração. Uma troca externa de objetos seguida de retorno aos mesmos bytes pode passar despercebida sem um evento no PostgreSQL. A conciliação legada é explícita e exige objetos disponíveis, original com digest e tamanho preexistentes e derivados tecnicamente compatíveis. Reservas, tentativas e falhas não recebem versão confirmada por migração. Autorizações legadas cujo vínculo não pode ser provado exigem nova verificação, com histórico preservado. Publicação e recuperação verificam os bytes contra os hashes confirmados. O contrato v1 e seus artefatos permanecem preservados.
+
 ### 3.6. Publicações, releases e segurança
 
 Publicação regional autorizada é direta, com confirmação explícita da revisão e validação no backend. Rollback de release inteira e revogação urgente de mídia são operações do Geral. Despublicação e restauração editorial continuam vinculadas ao conteúdo autorizado. [RF-12 e RN-18 a RN-21](ADMIN_PROJECT_SPEC.md) · [Central de Publicação](ADMIN_DESIGN_SYSTEM.md#610-central-de-publicação) · [Arquitetura](ADMIN_ARCHITECTURE.md)
@@ -266,7 +274,24 @@ Agenda, Eventos e Filantropia exigem evolução coordenada de produtor e consumi
 
 **Critério de aceite obrigatório da Etapa 04C.05.** O Geral autoriza explicitamente o reaproveitamento em uma referência nacional independente e protegida. O fluxo preserva a origem e a integridade do arquivo, mantém as versões referenciadas e impede que alterações regionais alterem automaticamente a referência nacional. Distingue alterações editoriais de revogação global e comprova que a revogação afeta todas as utilizações, inclusive releases retidas, sem ampliar permissões de leitura ou gestão. O bloqueio de reaproveitamento entre âmbitos permanece até o cumprimento desse critério. A publicação definitiva de membros e diretores depende também da evolução coordenada do contrato público. [RF-03, RN-05 e RN-15](ADMIN_PROJECT_SPEC.md)
 
-Para a autorização de divulgação de Filantropia, a Etapa 04C.05 deve definir e testar retenção de versões e de evidências privadas, vinculação durável a cada utilização e contexto, proteção do isolamento e revogação eficaz por uso e global, inclusive em releases retidas. A validação corrente recusa uma versão externa divergente e invalida a autorização quando a divergência é observada ao salvar a galeria. A 04C.05 deverá impedir o reaproveitamento mesmo se uma versão externa regressar aos metadados anteriores entre verificações. A liberação depende também de verificação no pipeline de ativação e da evolução explícita da projeção pública.
+A 04C.05.02 mantém como critérios obrigatórios a autorização durável por uso, versão, finalidade e contexto, a revogação eficaz por uso e global, a proteção de releases retidas e o isolamento administrativo. A 04C.05.03 deve identificar de forma durável os objetos físicos, protegê-los contra sobrescrita e exclusão indevida, preservar arquivos referenciados por versões confirmadas e permitir reutilização protegida entre âmbitos. Esses controles devem respeitar a retenção de versões e evidências privadas e a revogação. A 04C.05.06 deve validá-los em conjunto. A Etapa 11 deve homologá-los no armazenamento real. A imutabilidade física integral permanece pendente. A liberação depende também da verificação no pipeline e da evolução coordenada da projeção pública.
+
+### Decisões e entregas da Etapa 04C.05
+
+| Decisão aprovada | Contrato |
+| --- | --- |
+| 00 | Seis entregas, com PR e revisão individual. |
+| 01 | Identidade permanente, versões imutáveis e invalidação durável. |
+| 02 | Autorizações por utilização, versão, finalidade e contexto. |
+| 03 | Revogação por uso e global, exclusivas do Geral quando ligadas à segurança e à privacidade. |
+| 04 | Deduplicação automática no mesmo âmbito. Reutilização entre âmbitos exige autorização explícita e referência protegida. |
+| 05 | Arquivamento reversível, retenção de referências e exclusão permanente somente por procedimento controlado. |
+| 06 | Formatos e limites experimentais preservados. HEIC e HEVC serão avaliados posteriormente. |
+| 07 | Galerias ordenáveis com referências independentes em cada contexto. |
+| 08 | Configurações Globais exclusivas do Geral. |
+| 09 | Cotas configuráveis dentro dos limites homologados, respeitando reservas e o teto de R$ 50,00 mensais para a infraestrutura. |
+
+A sequência aprovada é 04C.05.01 Fundação de mídias e versionamento, 04C.05.02 Autorizações e revogações, 04C.05.03 Reutilização protegida e retenção, 04C.05.04 Processamento de mídias e galerias, 04C.05.05 Configurações Globais e cotas e 04C.05.06 Validação integrada de mídias. Este recorte entrega a 04C.05.01. O reaproveitamento de fotografia regional na Diretoria permanece bloqueado até a 04C.05.03. RF-03, RF-08, RF-09, RF-11 e RF-12 mantêm pendências.
 
 O roteiro aprovado preserva a Etapa 05 para autenticação e permissões, 06 para gestão da Diretoria, 07 para gestão de sedes e membros, 08 para Agenda e Eventos, 09 para Filantropia e mídias, 10 para integração com o site institucional, 11 para auditoria e homologação, e 12 para implantação em produção. [Roteiro da especificação](ADMIN_PROJECT_SPEC.md#11-roteiro-de-desenvolvimento) · [Roteiro da arquitetura](ADMIN_ARCHITECTURE.md#13-roteiro-de-implementação)
 

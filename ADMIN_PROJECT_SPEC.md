@@ -138,6 +138,8 @@ Permitir envio de vários arquivos, acompanhamento do progresso, prévia, busca,
 
 Identificar o âmbito nacional ou a titularidade regional de cada mídia e proteger o acesso a mídias de rascunho. Validar o tipo real dos arquivos e os limites de envio. Impedir acesso regional a mídias restritas, alterações em mídias de outra unidade e exclusão de mídias referenciadas. Formatos aceitos, limites de tamanho, cotas, processamento, retenção e custos serão definidos na Etapa 02.
 
+A identidade administrativa de mídia é permanente. Novas utilizações que exigem divulgação dependem de versão confirmada, com integridade verificável. Alterações relevantes invalidam autorizações anteriores mesmo quando os valores voltam ao estado anterior. A 04C.05.01 entrega a fundação. A autorização e revogação completas por uso, a retenção, as galerias e a evolução do contrato público continuam com entregas próprias.
+
 ### RF-10 — Usuários administrativos
 
 **Campos.** Nome, e-mail único, perfil, unidade atribuída quando aplicável, situação ativo/inativo, data e hora da criação, responsável pela criação e data e hora do último acesso.

@@ -26,7 +26,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
       SELECT NOT EXISTS (
         SELECT FROM unnest(ARRAY['users_sessions', 'users', 'regionais', 'membros', 'agenda', '_agenda_v',
           'eventos', 'diretoria', 'patentes', 'categorias_atividades', 'tipos_filantropia',
-          'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'midias_versoes', 'midias_vigentes', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
@@ -53,6 +53,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('regionais_representantes', 'membro_id', 'integer', false), ('regionais_representantes', '_parent_id', 'integer', true),
           ('patentes', 'codigo', 'character varying', true), ('patentes', 'ordem', 'integer', true),
           ('patentes', 'ativo', 'boolean', true), ('patentes', 'nome', 'character varying', true),
+          ('midias', 'versao_atual', 'uuid', false), ('midias', 'geracao_divulgacao', 'bigint', true),
+          ('midias_versoes', 'id', 'uuid', true), ('midias_versoes', 'midia_id', 'integer', true),
+          ('midias_versoes', 'arquivos', 'jsonb', true), ('midias_versoes', 'sequencia', 'integer', true),
+          ('midias_versoes', 'poster_versao_id', 'uuid', false), ('midias_versoes', 'correlacao', 'uuid', true),
           ('midias', 'operador_processamento', 'integer', false),
           ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
           ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
@@ -95,6 +99,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('users', 'poc_audit', 'poc_audit_mutation', 21, 'perfil,regional_id,ativo,nome,criado_por_id'),
           ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,referencia_historica'),
           ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,patente_id,cargo,foto_midia_id,ordem,titulo,alt_no_uso'),
+          ('midias', 'poc_geracao', 'poc_geracao_midia', 19, NULL),
+          ('midias', 'poc_audit_evolucao', 'poc_audit_evolucao_midia', 17, NULL),
+          ('midias_versoes', 'poc_versao_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
+          ('midias_versoes', 'poc_audit', 'poc_audit_evolucao_midia', 5, NULL),
           ('midias', 'poc_audit', 'poc_audit_mutation', 21, 'publicado,fase,posterior'),
           ('agenda', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,_status,capa_midia_id,categoria_id,situacao,periodo,horario,alt_no_uso,destaque,titulo,organizador,descricao,local'),
           ('eventos', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,compromisso_id,capa_midia_id,video_midia_id,categoria_id,periodo,alt_no_uso,destaque,titulo,descricao,local,cidade,estado'),
@@ -157,6 +165,13 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('users', 'users_escopo', 'CHECK ((((perfil = ''geral''::enum_users_perfil) AND (regional_id IS NULL)) OR ((perfil = ''regional''::enum_users_perfil) AND (regional_id IS NOT NULL))))', NULL),
           ('users', 'users_unidade_elegivel', 'FOREIGN KEY (regional_id, unidade_elegivel) REFERENCES regionais(id, elegivel)', 'regionais'),
           ('regionais', 'regionais_elegibilidade', 'UNIQUE (id, elegivel)', NULL),
+          ('midias_versoes', 'midias_versoes_pkey', 'PRIMARY KEY (id)', NULL),
+          ('midias_versoes', 'midias_versoes_midia_id_id_key', 'UNIQUE (midia_id, id)', NULL),
+          ('midias_versoes', 'midias_versoes_midia_id_sequencia_key', 'UNIQUE (midia_id, sequencia)', NULL),
+          ('midias_versoes', 'midias_versoes_midia_id_fkey', 'FOREIGN KEY (midia_id) REFERENCES midias(id)', 'midias'),
+          ('midias_versoes', 'versao_anterior', 'FOREIGN KEY (midia_id, anterior) REFERENCES midias_versoes(midia_id, id)', 'midias_versoes'),
+          ('midias_versoes', 'versao_poster', 'FOREIGN KEY (poster_midia_id, poster_versao_id) REFERENCES midias_versoes(midia_id, id) MATCH FULL', 'midias_versoes'),
+          ('midias', 'midia_versao_atual', 'FOREIGN KEY (id, versao_atual) REFERENCES midias_versoes(midia_id, id)', 'midias_versoes'),
           ('midias', 'midias_operador_processamento_fkey', 'FOREIGN KEY (operador_processamento) REFERENCES users(id)', 'users'),
           ('regionais', 'regionais_coordenadas', NULL, NULL),
           ('regionais', 'regionais_ordem_inteira', NULL, NULL)
@@ -199,6 +214,34 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           AND pg_get_expr(i.indpred, i.indrelid) = '(estado = ''pendente''::text)'
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
+          ('poc_geracao_midia()', '226cd5b9a5b634d96079e8c1b1949b41dd660565c20fb272b4e337c35d64cdb7'),
+          ('poc_versao_midia_imutavel()', '5724066e8b869b29c9495a079b226e76cc02013472fcc008296fab8416c87eb0'),
+          ('poc_confirmar_versao_midia(integer,text,bigint,jsonb)', '58364e11729e276311e83791d52c1d3ad53c1aa90735605880104bee46329390')
+        ) AS expected(signature, digest)
+        WHERE NOT EXISTS (
+          SELECT FROM pg_catalog.pg_proc p
+          WHERE p.oid = to_regprocedure('public.' || expected.signature)
+            AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = expected.digest
+        )
+      ) AND EXISTS (
+        SELECT FROM pg_catalog.pg_class
+        WHERE oid = 'public.midias_vigentes'::regclass AND relkind = 'v'
+          AND reloptions @> ARRAY['security_invoker=true']
+          AND encode(sha256(convert_to(pg_get_viewdef(oid, true), 'UTF8')), 'hex') =
+            '1d2bb26d19c82345e15a93d95a89e8dc336a2a38b0d7129eecc7ae635b82c0ff'
+      ) AND EXISTS (
+        SELECT FROM pg_catalog.pg_proc p
+        WHERE p.oid = to_regprocedure('public.poc_confirmar_versao_midia(integer,text,bigint,jsonb)')
+          AND has_function_privilege(session_user, p.oid, 'EXECUTE')
+          AND NOT EXISTS (
+            SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
+            WHERE acl.grantee <> p.proowner
+              AND (acl.grantee <> 'ospapas_runtime'::regrole OR acl.is_grantable)
+          )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('poc_confirmar_versao_midia(integer,text,bigint,jsonb)', true),
+          ('poc_geracao_midia()', false), ('poc_versao_midia_imutavel()', false), ('poc_audit_evolucao_midia()', false),
           ('poc_security_apply(text,text)', true), ('poc_security_apply_internal(text,text)', true),
           ('poc_security_witness(text,text)', true), ('poc_security_arm_mac(jsonb)', true),
           ('poc_security_assert_key(text,text)', true), ('poc_security_lock_intent(uuid,text)', true),
@@ -248,6 +291,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           SELECT FROM unnest(ARRAY['eventos_galeria','filantropia_galeria','filantropia_tipos_acao']) AS name
           WHERE has_table_privilege(r.oid, 'public.' || name, 'TRUNCATE, TRIGGER')
         )
+        OR has_table_privilege(r.oid, 'public.midias_versoes', 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
+        OR has_any_column_privilege(r.oid, 'public.midias_versoes', 'INSERT, UPDATE')
+        OR has_column_privilege(r.oid, 'public.midias', 'versao_atual', 'INSERT, UPDATE')
+        OR has_column_privilege(r.oid, 'public.midias', 'geracao_divulgacao', 'INSERT, UPDATE')
         OR has_table_privilege(r.oid, 'public.poc_audit', 'UPDATE, DELETE, TRUNCATE, TRIGGER')
         OR EXISTS (SELECT FROM pg_catalog.pg_namespace n WHERE has_schema_privilege(r.oid, n.oid, 'CREATE'))
         OR EXISTS (SELECT FROM pg_catalog.pg_auth_members m WHERE m.member = r.oid AND m.admin_option)

@@ -121,7 +121,9 @@ export async function personPublicationIssue(req: PayloadRequest, section: 'memb
   }
   const cover = relationID(doc[member ? 'fotoMidia' : 'capaMidia'])
   const image = cover ? await photo(req, cover) : null
-  if (!approvedPhoto(image, member ? unit : undefined)) {
+  const trx = await session(req)
+  const confirmed = cover && trx && (await trx.execute(sql`SELECT id FROM midias_vigentes WHERE midia_id=${cover}`)).rows[0]
+  if (!confirmed || !approvedPhoto(image, member ? unit : undefined)) {
     return 'Informe uma fotografia aprovada e com texto alternativo válido no mesmo âmbito.'
   }
   if (!approvedPhoto(image, member ? unit : undefined, doc.altNoUso)) {

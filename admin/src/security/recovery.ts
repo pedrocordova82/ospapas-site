@@ -31,14 +31,18 @@ const archiveKey = (id: string) => `sets/${id}/database`
 const catalogKey = (id: string) => `sets/${id}/catalog`
 const blobKey = (digest: string) => `blobs/${digest}`
 
-const privateReferences = `
-  SELECT DISTINCT key, original FROM (
-    SELECT origem AS key, digest AS original FROM midias WHERE origem IS NOT NULL
-    UNION ALL SELECT otimizado, NULL FROM midias WHERE otimizado IS NOT NULL
-    UNION ALL SELECT miniatura, NULL FROM midias WHERE miniatura IS NOT NULL
-    UNION ALL SELECT poster, NULL FROM midias WHERE poster IS NOT NULL
-  ) refs ORDER BY key
-`
+function privateReferences(versioned: boolean) {
+  return `
+    SELECT DISTINCT key, digest, size FROM (
+      SELECT origem AS key, digest, NULL::integer AS size FROM midias WHERE origem IS NOT NULL
+      UNION ALL SELECT otimizado, NULL, NULL FROM midias WHERE otimizado IS NOT NULL
+      UNION ALL SELECT miniatura, NULL, NULL FROM midias WHERE miniatura IS NOT NULL
+      UNION ALL SELECT poster, NULL, NULL FROM midias WHERE poster IS NOT NULL
+      ${versioned ? `UNION ALL SELECT file->>'chave', file->>'sha256', (file->>'tamanho')::integer
+        FROM midias_versoes CROSS JOIN LATERAL jsonb_each(arquivos) AS files(role, file)` : ''}
+    ) refs ORDER BY key
+  `
+}
 
 function verified(bytes: Buffer, expected: { sha256: string; size: number }) {
   if (bytes.length !== expected.size || hash(bytes) !== expected.sha256) throw new Error('Checksum ou tamanho divergente.')
@@ -101,14 +105,20 @@ export async function backup(payload: Payload) {
     const bytes = await readFile(archive)
     const objects: Entry[] = []
     let sourceReads = 0
-    const copy = async (area: Area, key: string, digest?: string, match?: string) => {
-      if (objects.some(entry => entry.key === key && entry.area === area)) return
+    const copy = async (area: Area, key: string, digest?: string, match?: string, size?: number) => {
+      const previous = objects.find(entry => entry.key === key && entry.area === area)
+      if (previous) {
+        if ((digest && previous.sha256 !== digest) || (size != null && previous.size !== size)) {
+          throw new Error('Inventário de mídia inconsistente.')
+        }
+        return
+      }
       const bucket = area === 'privado' ? source.bucket : releaseStore.buckets[area]
       sourceReads++
       const object = await readObject(source.client, bucket, key)
       const sha256 = hash(object.bytes)
       const entry = { area, key, sha256, size: object.bytes.length, type: object.type, etag: object.etag, version: object.version }
-      if (!validEntry(entry) || (digest && sha256 !== digest) || (match && object.etag !== match)) {
+      if (!validEntry(entry) || (digest && sha256 !== digest) || (match && object.etag !== match) || (size != null && entry.size !== size)) {
         throw new Error('Inventário de mídia ou release inconsistente.')
       }
       await recovery.put(blobKey(sha256), object.bytes, true)
@@ -117,10 +127,10 @@ export async function backup(payload: Payload) {
     await recovery.prepare()
     if (pointer?.value.linhagem && !pointer.value.diario) await initializeEvidence(recovery, pointer.value.linhagem)
     if (pointer) await recoveryRevocations(recovery, undefined, pointer.value)
-    const refs = await client.query<{ key: string; original: string | null }>(privateReferences)
-    for (const { key, original } of refs.rows) {
+    const refs = await client.query<{ key: string; digest: string | null; size: number | null }>(privateReferences(true))
+    for (const { key, digest, size } of refs.rows) {
       if (!privateKey.test(key)) throw new Error('Chave privada incompatível.')
-      await copy('privado', key, original ?? undefined)
+      await copy('privado', key, digest ?? undefined, undefined, size ?? undefined)
     }
     if (pointer) {
       await copy('releases', manifestKey, undefined, pointer.etag)
@@ -212,8 +222,11 @@ export async function restore(payload: Payload, id: string, target: string, envi
       INSERT INTO poc_recovery_guard VALUES (1, true);
       UPDATE publicacoes SET estado = 'quarentena', expira = NULL WHERE estado IN ('pendente', 'processando', 'falhou');
       COMMIT`)
-    const refs: { key: string }[] = JSON.parse(await query(run, `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences}) refs`))
-    if (refs.some(({ key }) => !catalog.objects.some(entry => entry.area === 'privado' && entry.key === key))) {
+    const versioned = await query(run, "SELECT to_regclass('public.midias_versoes') IS NOT NULL") === 't'
+    const refs: { key: string; digest: string | null; size: number | null }[] = JSON.parse(await query(run,
+      `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned)}) refs`))
+    if (refs.some(({ key, digest, size }) => !catalog.objects.some(entry => entry.area === 'privado' &&
+      entry.key === key && (digest == null || entry.sha256 === digest) && (size == null || entry.size === size)))) {
       throw new Error('O inventário não cobre as referências restauradas.')
     }
     const manifest = catalog.objects.find(entry => entry.area === 'releases' && entry.key === manifestKey)

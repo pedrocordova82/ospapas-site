@@ -6,7 +6,8 @@ import { APIError, type Endpoint, type PayloadRequest } from 'payload'
 import { actor, deny, relationID, rejectNested } from '../access/policies.ts'
 import { eligiblePoster, validAlt } from './approval.ts'
 import { detectMedia, receiveBody } from './ingest.ts'
-import { limits, mediaPool, originalKey, reservation, temporaryRoot } from './model.ts'
+import { limits, mediaPool, originalKey, reservation, temporaryRoot, type Media } from './model.ts'
+import { confirmVersion, legacyFiles, retainedMediaKey, verifyStoredFiles, type FileProof, type MediaFiles } from './versions.ts'
 import { fetchObject, removeObject, storeFile } from './storage.ts'
 import { auditContext, checkUnit, lockOperator } from '../security/controls.ts'
 import { publicationEnvironment } from '../publication/store.ts'
@@ -39,6 +40,7 @@ async function body(req: PayloadRequest, keys: string[]): Promise<Record<string,
   } finally {
     reader.releaseLock()
   }
+  if (length === 0) return {}
   try {
     const parsed: unknown = JSON.parse(Buffer.concat(chunks).toString())
     if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) throw new Error()
@@ -181,7 +183,7 @@ const upload: Endpoint['handler'] = async req => {
     await pool.query("UPDATE midias SET fase = 'falhou', erro = 'envio' WHERE id = $1 AND fase = 'recebendo'", [doc.id])
     if (originalStored) {
       const failed = await pool.query("SELECT id FROM midias WHERE id = $1 AND fase = 'falhou' AND digest IS NULL", [doc.id])
-      if (failed.rowCount) await removeObject(key).catch(() => undefined)
+      if (failed.rowCount && !await retainedMediaKey(pool, key)) await removeObject(key).catch(() => undefined)
     }
     if (error instanceof APIError) throw error
     throw new APIError('Falha ao receber o arquivo.', 422)
@@ -224,7 +226,8 @@ const publish: Endpoint['handler'] = async req => {
         AND fase = 'pronta' AND NOT publicado
       FOR UPDATE
     `, [doc.id, regional ?? null])
-    if (!current) throw new APIError('Somente uma mídia pronta e inédita pode ser publicada.', 409)
+    const version = current && await confirmedAsset(client, Number(doc.id))
+    if (!current || !version) throw new APIError('A aprovação exige mídia pronta com versão confirmada.', 409)
 
     const alt = typeof value === 'string' ? value.trim() : current.alt ?? ''
     if (current.tipo === 'imagem' && !validAlt(alt)) {
@@ -232,12 +235,12 @@ const publish: Endpoint['handler'] = async req => {
     }
     if (current.tipo === 'video' && current.posterior !== null) {
       const { rows: [image] } = await client.query<Record<string, unknown>>(`
-        SELECT tipo, fase, regional_id AS regional, digest, otimizado, publicado, alt
-        FROM midias
+        SELECT tipo,fase,regional_id AS regional,digest,otimizado,publicado,alt FROM midias
         WHERE id = $1 AND tipo = 'imagem' AND regional_id IS NOT DISTINCT FROM $2::integer
         FOR SHARE
       `, [current.posterior, regional ?? null])
-      if (!eligiblePoster(image, regional, true)) {
+      const poster = image && await confirmedAsset(client, Number(current.posterior))
+      if (!eligiblePoster(image, regional, true) || !poster || poster.id !== version.poster_versao_id) {
         throw new APIError('O pôster personalizado deve ser uma imagem validada e publicada do mesmo âmbito, com texto alternativo.', 409)
       }
     }
@@ -252,6 +255,57 @@ const publish: Endpoint['handler'] = async req => {
   } finally {
     client.release()
   }
+}
+
+async function confirmedAsset(client: DatabaseClient, id: number) {
+  const { rows: [version] } = await client.query<{ id: string; arquivos: MediaFiles; poster_versao_id: string | null }>(
+    'SELECT id, arquivos, poster_versao_id FROM midias_vigentes WHERE midia_id=$1', [id],
+  )
+  return version
+}
+
+async function verifyVersionObjects(files: MediaFiles) {
+  try {
+    await verifyStoredFiles(files)
+  } catch {
+    throw new APIError('Objetos da versão indisponíveis ou incompatíveis.', 409)
+  }
+}
+
+const readVersion: Endpoint['handler'] = async req => {
+  const doc = await scopedMedia(req)
+  const version = await confirmedAsset(mediaPool(req.payload), Number(doc.id))
+  if (!version || doc.fase !== 'pronta') throw new APIError('Versão de mídia indisponível.', 404)
+  return Response.json({ versaoAtual: version.id }, { headers: { 'Cache-Control': 'private, no-store' } })
+}
+
+const reconcileVersion: Endpoint['handler'] = async req => {
+  const doc = await scopedMedia(req)
+  if (actor(req)?.perfil !== 'geral') deny()
+  await body(req, [])
+  const pool = mediaPool(req.payload)
+  const { rows: [row] } = await pool.query<Media>('SELECT * FROM midias WHERE id=$1', [doc.id])
+  if (row.fase !== 'pronta' || row.versao_atual) throw new APIError('A conciliação exige mídia legada pronta e sem versão.', 409)
+  const custom = relationID(row.posterior)
+  const image = custom ? await confirmedAsset(pool, custom) : undefined
+  if (row.posterior != null && !image) throw new APIError('Reconcilie primeiro a imagem do pôster.', 409)
+  let files: MediaFiles
+  try {
+    files = await legacyFiles(row)
+  } catch {
+    throw new APIError('Integridade dos objetos legados não confirmada.', 409)
+  }
+  if (image) await verifyVersionObjects(image.arquivos)
+  let version: string | null = null
+  await processingChange(req, async client => {
+    await auditContext(client, req)
+    version = await confirmVersion(client, row, 'reconciliar', {
+      arquivos: files, largura: row.largura, altura: row.altura, duracao: row.duracao,
+      posterior: custom, posterVersao: image?.id,
+    })
+    if (!version) throw new APIError('O estado da mídia legada mudou ou é incompatível.', 409)
+  })
+  return Response.json({ versaoAtual: version })
 }
 
 const poster: Endpoint['handler'] = async req => {
@@ -269,11 +323,16 @@ const poster: Endpoint['handler'] = async req => {
     if (!eligiblePoster(image, relationID(doc.regional), false)) {
       deny('Imagem de pôster indisponível neste âmbito.')
     }
-    const updated = await pool.query(`
-      UPDATE midias SET posterior = $2, updated_at = now()
-      WHERE id = $1 AND fase = 'pronta' AND NOT publicado
-    `, [doc.id, id])
-    if (!updated.rowCount) throw new APIError('O estado da mídia mudou.', 409)
+    const { rows: [row] } = await pool.query<Media>('SELECT * FROM midias WHERE id=$1', [doc.id])
+    const [videoVersion, imageVersion] = await Promise.all([confirmedAsset(pool, row.id), confirmedAsset(pool, id)])
+    if (!videoVersion || !imageVersion) throw new APIError('Confirme as versões do vídeo e do pôster.', 409)
+    await Promise.all([verifyVersionObjects(videoVersion.arquivos), verifyVersionObjects(imageVersion.arquivos)])
+    await processingChange(req, async client => {
+      await auditContext(client, req)
+      if (!await confirmVersion(client, row, 'poster', { posterior: id, posterVersao: imageVersion.id })) {
+        throw new APIError('O estado da mídia mudou.', 409)
+      }
+    })
     return Response.json({ fase: 'pronta' })
   }
   if (typeof data.segundo !== 'number' || !Number.isFinite(data.segundo) || data.segundo < 0 ||
@@ -326,18 +385,46 @@ const withdrawApproval: Endpoint['handler'] = async req => {
 const download: Endpoint['handler'] = async req => {
   const doc = await scopedMedia(req)
   const kind = req.routeParams?.arquivo
-  if (doc.fase !== 'pronta' || !['otimizado', 'miniatura', 'poster'].includes(String(kind))) {
+  if (kind !== 'otimizado' && kind !== 'miniatura' && kind !== 'poster') {
     throw new APIError('Arquivo indisponível.', 404)
   }
-  let key = doc[String(kind)]
-  if (kind === 'poster' && doc.posterior != null) {
-    const image = await req.payload.findByID({
-      collection: 'midias', id: doc.posterior, depth: 0, overrideAccess: false, req, disableErrors: true,
-    })
-    if (!eligiblePoster(image, relationID(doc.regional), doc.publicado === true)) deny()
-    key = image.otimizado
+  const { rows: [media] } = await mediaPool(req.payload).query<Pick<Media,
+    'tipo' | 'fase' | 'regional_id' | 'publicado' | 'posterior' | 'uuid' | 'versao_atual' | 'otimizado' | 'miniatura' | 'poster'
+  > & { arquivos: MediaFiles | null; poster_versao_id: string | null;
+    imagem: (Record<string, unknown> & { uuid: string; arquivos: MediaFiles | null; versao: string | null; versao_atual: string | null }) | null
+  }>(`
+    SELECT m.tipo, m.fase, m.regional_id, m.publicado, m.posterior, m.uuid, m.versao_atual,
+      m.otimizado, m.miniatura, m.poster, v.arquivos, v.poster_versao_id,
+      CASE WHEN i.id IS NOT NULL THEN jsonb_build_object(
+        'tipo',i.tipo,'fase',i.fase,'regional',i.regional_id,'digest',i.digest,'otimizado',i.otimizado,
+        'publicado',i.publicado,'alt',i.alt,'uuid',i.uuid,'versao_atual',i.versao_atual,'versao',iv.id,'arquivos',iv.arquivos)
+      END AS imagem
+    FROM midias m
+    LEFT JOIN midias_vigentes v ON v.midia_id=m.id
+    LEFT JOIN midias i ON $2='poster' AND i.id=m.posterior AND i.regional_id IS NOT DISTINCT FROM m.regional_id
+    LEFT JOIN midias_vigentes iv ON iv.midia_id=i.id
+    WHERE m.id=$1 AND m.regional_id IS NOT DISTINCT FROM $3::integer
+  `, [doc.id, kind, relationID(doc.regional) ?? null])
+  if (!media || media.fase !== 'pronta' || (media.versao_atual && !media.arquivos)) {
+    throw new APIError('Arquivo indisponível.', 404)
   }
-  if (typeof key !== 'string') throw new APIError('Arquivo indisponível.', 404)
+  let proof: FileProof | undefined = media.arquivos?.[kind]
+  let legacyKey = media[kind]
+  let ownerUUID = media.uuid
+  if (kind === 'poster' && media.posterior != null) {
+    const image = media.imagem
+    if (!eligiblePoster(image, relationID(media.regional_id), media.publicado)) deny()
+    if ((media.versao_atual && (!image?.versao || image.versao !== media.poster_versao_id)) ||
+        (image?.versao_atual && !image.arquivos)) throw new APIError('Versão do pôster indisponível.', 404)
+    proof = image?.arquivos?.otimizado
+    legacyKey = image.otimizado
+    ownerUUID = image!.uuid
+  }
+  const key = proof?.chave ?? (!media.versao_atual ? legacyKey : null)
+  const prefix = `privado/derivados/${ownerUUID}/`
+  if (!key?.startsWith(prefix) || !/^[1-9][0-9]*\/(?:otimizado|miniatura|poster)$/.test(key.slice(prefix.length))) {
+    throw new APIError('Arquivo indisponível.', 404)
+  }
   const range = req.headers.get('range') ?? undefined
   if (range && !/^bytes=(?:\d+-\d*|-\d+)$/.test(range)) throw new APIError('Faixa inválida.', 416)
   const object = await fetchObject(key, range).catch((error: unknown) => {
@@ -345,13 +432,20 @@ const download: Endpoint['handler'] = async req => {
     throw new APIError('Arquivo indisponível.', 404)
   })
   if (!object.Body) throw new APIError('Arquivo indisponível.', 404)
+  const stream = object.Body.transformToWebStream()
+  const size = range ? Number(object.ContentRange?.split('/')[1]) : object.ContentLength
+  if (proof && size !== proof.tamanho) {
+    await stream.cancel().catch(() => undefined)
+    throw new APIError('Arquivo indisponível.', 404)
+  }
   const headers = new Headers({
-    'Content-Type': doc.tipo === 'video' && kind === 'otimizado' ? 'video/mp4' : 'image/webp',
+    'X-Versao-Previa': media.versao_atual ? 'confirmada' : 'legada',
+    'Content-Type': media.tipo === 'video' && kind === 'otimizado' ? 'video/mp4' : 'image/webp',
     'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
   })
   if (object.ContentLength !== undefined) headers.set('Content-Length', String(object.ContentLength))
   if (object.ContentRange) headers.set('Content-Range', object.ContentRange)
-  return new Response(object.Body.transformToWebStream(), { headers, status: object.ContentRange ? 206 : 200 })
+  return new Response(stream, { headers, status: object.ContentRange ? 206 : 200 })
 }
 
 export const mediaEndpoints: Endpoint[] = [
@@ -361,5 +455,7 @@ export const mediaEndpoints: Endpoint[] = [
   { method: 'post', path: '/:uuid/publicar', handler: publish },
   { method: 'post', path: '/:uuid/retirar-aprovacao', handler: withdrawApproval },
   { method: 'post', path: '/:uuid/poster', handler: poster },
+  { method: 'get', path: '/:uuid/versao-atual', handler: readVersion },
+  { method: 'post', path: '/:uuid/reconciliar-versao', handler: reconcileVersion },
   { method: 'get', path: '/:uuid/arquivo/:arquivo', handler: download },
 ]
