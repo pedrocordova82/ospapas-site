@@ -102,9 +102,9 @@ O catálogo dinâmico de patentes é gerenciado pelo Geral. O Regional consulta 
 | Opcionais | Data final, horário, local, descrição, link externo ou de mapa, imagem de divulgação e indicação de destaque. |
 | Obrigatórios sob condição | Unidade regional para compromissos regionais. Data inicial quando definida ou indicação explícita de data a definir enquanto estiver pendente. Para compromissos históricos com data incompleta, registrar a precisão conhecida, como mês e ano ou apenas o ano, e identificar a data como parcial. |
 
-**Categorias iniciais.** Sede Aberta, Bate e Volta, Encontro Nacional, Encontro Motociclístico, Aniversário, Confraternização, Ação Social e Outros.
+**Categorias iniciais.** Sede Aberta, Bate e Volta, Encontro Nacional, Encontro Motociclístico, Aniversário, Confraternização, Ação Social, Inauguração e Outros. O Geral administra o catálogo compartilhado com Eventos e aplica a disponibilidade por módulo. Inativação ou mudança de aplicabilidade preserva vínculos históricos.
 
-**Situações.** A confirmar, Confirmado, Adiado, Cancelado e Realizado.
+**Situações.** A confirmar, Confirmado, Adiado, Cancelado e Realizado. A alteração é explícita. Adiado pode ter nova data a definir, com previsão opcional de mês e ano. Realizado não gera evento automaticamente.
 
 **Operações.** Um compromisso regional publicado alimenta automaticamente a agenda da unidade e a página geral de Agenda a partir do mesmo registro. Permitir todos os meses e anos de forma dinâmica, períodos de vários dias e compromissos com data a definir. Permitir manter compromissos cancelados com sua situação visível quando pertinente. Apenas o Geral gerencia compromissos e destaques nacionais. O MVP contempla compromissos destinados ao público.
 
@@ -118,19 +118,19 @@ O catálogo dinâmico de patentes é gerenciado pelo Geral. O Regional consulta 
 
 O rascunho pode ser salvo sem imagem de capa. Para eventos históricos com data incompleta, registrar apenas a precisão conhecida, como mês e ano ou apenas o ano.
 
-**Operações.** Cadastrar eventos realizados de forma independente ou vinculada à Agenda. Reaproveitar informações do compromisso vinculado e evitar duplicação desnecessária. Um evento regional publicado alimenta automaticamente a página da unidade e a página geral de Eventos. Apenas o Geral gerencia eventos e destaques nacionais. Preservar eventos históricos, URLs, âncoras e galerias existentes.
+**Operações.** Cadastrar eventos realizados de forma independente ou vinculada à Agenda. Permitir no máximo um evento direto por compromisso no mesmo âmbito. O reaproveitamento explícito copia os dados compatíveis para revisão independente, com nova validação de mídia. Um evento regional publicado alimenta automaticamente a página da unidade e a página geral de Eventos. Apenas o Geral gerencia eventos e destaques nacionais. Preservar eventos históricos, URLs, âncoras e galerias existentes.
 
 ### RF-08 — Filantropia
 
 | Obrigatoriedade | Campos |
 | --- | --- |
-| Obrigatórios para publicação | Título da ação, cidade, estado, descrição e informação temporal registrada como data, período ou ano. |
-| Opcionais | Instituição beneficiária, impacto social, quantidade de beneficiários, tipo de doação ou ação, fotos, vídeos e indicação de destaque. |
+| Obrigatórios para publicação | Título da ação, cidade, estado, descrição e informação temporal registrada como data, período ou ano e classificação Recente ou Histórica. |
+| Opcionais | Instituição beneficiária, impacto social, quantidade de beneficiários diretos, público atendido pela instituição, tipos de ação em seleção múltipla, fotos, vídeos e indicação de destaque. |
 | Obrigatórios sob condição | Unidade regional quando houver unidade responsável. Autorização apropriada para a divulgação de cada mídia incluída na publicação. Texto alternativo para cada imagem publicada, conforme o RF-09. |
 
 Para ações históricas com data incompleta, registrar apenas a precisão conhecida, como mês e ano ou apenas o ano.
 
-**Operações.** A gestão de ações recentes e históricas é exclusiva do Geral. Registrar impacto social e quantidade de beneficiários somente quando houver informações confirmadas. Garantir autorização apropriada para a divulgação de mídias, especialmente as que envolvam crianças ou pessoas vulneráveis.
+**Operações.** A gestão de ações recentes e históricas é exclusiva do Geral. Classificar cada ação explicitamente como Recente ou Histórica. Distinguir impacto, beneficiários diretos e público atendido pela instituição e exigir confirmação pertinente aos valores para divulgá-los. Garantir autorização de divulgação por mídia ou versão, finalidade e contexto, com evidências restritas, especialmente nas ações que envolvam crianças ou pessoas vulneráveis.
 
 ### RF-09 — Fotografias, vídeos e galerias
 

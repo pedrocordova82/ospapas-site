@@ -47,9 +47,8 @@ export async function publicationRefusal(
     const section = record.colecao
     if (!isSection(section)) return 'registro_alterado'
     const hasRegion = section !== 'sedes' && section !== 'diretoria'
-    const { rows: [source] } = await client.query<{ ativo: boolean; regional: number | null; status: string | null; pagina_propria: boolean | null }>(`
+    const { rows: [source] } = await client.query<{ ativo: boolean; regional: number | null; pagina_propria: boolean | null }>(`
       SELECT ativo, ${hasRegion ? 'regional_id' : 'null'} AS regional,
-        ${section === 'agenda' ? '_status' : 'null'} AS status,
         ${section === 'sedes' ? 'pagina_propria' : 'null'} AS pagina_propria
       FROM ${tables[section]} WHERE id = $1 ${share}
     `, [record.sourceId])
@@ -61,16 +60,13 @@ export async function publicationRefusal(
     if (operator.perfil === 'regional' && (section === 'diretoria' || owner !== relationID(operator.regional_id))) {
       return 'autorizacao_revogada'
     }
-    if (owner !== record.unidade || source.ativo !== Boolean(record.dado) ||
-        (section === 'agenda' && source.status !== 'published')) return 'registro_alterado'
+    if (owner !== record.unidade || source.ativo !== Boolean(record.dado)) return 'registro_alterado'
     if (!record.dado) continue
-    if (section === 'membros' || section === 'diretoria') return 'contrato_publico_incompativel'
-    if (section === 'sedes') {
-      const { rows } = await client.query(`
-        SELECT m.ativo FROM regionais_representantes r JOIN membros m ON m.id = r.membro_id
-        WHERE r._parent_id = $1 ORDER BY m.id ${lock ? 'FOR SHARE OF m' : ''}
-      `, [record.sourceId])
-      if (rows.some(member => member.ativo !== true)) return 'representante_inativo'
-    }
+    if (section !== 'sedes') return 'contrato_publico_incompativel'
+    const { rows } = await client.query(`
+      SELECT m.ativo FROM regionais_representantes r JOIN membros m ON m.id = r.membro_id
+      WHERE r._parent_id = $1 ORDER BY m.id ${lock ? 'FOR SHARE OF m' : ''}
+    `, [record.sourceId])
+    if (rows.some(member => member.ativo !== true)) return 'representante_inativo'
   }
 }

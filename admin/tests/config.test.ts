@@ -141,3 +141,11 @@ test('o wrapper carrega .env.poc somente com uma declaração explícita de DEV'
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+test('erros SQL com referências privadas de Filantropia são identificados antes do log', async () => {
+  const { privateActivityError } = await import('../src/domain/activity-errors.ts')
+  const privateError = { query: 'INSERT INTO "filantropia_galeria" ("divulgacao_evidencia") VALUES ($1)', params: ['referencia_privada'] }
+  assert.equal(privateActivityError(privateError), true)
+  assert.equal(privateActivityError({ cause: { table: 'filantropia' } }), true)
+  assert.equal(privateActivityError({ query: 'SELECT id FROM eventos' }), false)
+})

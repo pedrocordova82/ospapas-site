@@ -104,7 +104,7 @@ export function databaseConflict(error: unknown): boolean {
   return 'cause' in error && databaseConflict(error.cause)
 }
 
-const monitored = new Set(['users', 'regionais', 'membros', 'agenda', 'eventos', 'diretoria', 'midias', 'publicacoes', 'auditoria'])
+const monitored = new Set(['users', 'regionais', 'membros', 'agenda', 'eventos', 'diretoria', 'midias', 'publicacoes', 'auditoria', 'filantropia', 'tiposFilantropia', 'categoriasAtividades'])
 
 export async function auditDenial(req: PayloadRequest, status: number) {
   const entity = new URL(req.url ?? '', 'http://localhost').pathname.split('/')[2]
@@ -130,7 +130,7 @@ export const readAudit: Endpoint = {
       const { rows } = await client.query(`
         SELECT id, instante, operador, processo, ambiente, regional, operacao, entidade, registro,
           anterior, novo, resultado, correlacao FROM poc_audit
-        WHERE ambiente = $1 AND ($2::integer IS NULL OR regional = $2)
+        WHERE ambiente = $1 AND ($2::integer IS NULL OR (regional = $2 AND entidade NOT IN ('filantropia', 'filantropia_galeria', 'filantropia_tipos_acao')))
         AND ($3::timestamptz IS NULL OR instante < $3)
         ORDER BY instante DESC LIMIT 100
       `, [publicationEnvironment(), user.perfil === 'regional' ? relationID(user.regional) : null, cursor])

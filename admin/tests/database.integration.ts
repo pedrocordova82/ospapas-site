@@ -37,6 +37,22 @@ function migrate(runtime = source, migrator = owner, vars: Partial<NodeJS.Proces
   })
 }
 
+async function applyLegacy(runtime: URL, migrator: URL, count: number) {
+  await exec(process.execPath, ['--input-type=module', '-e', `
+    const { getPayload } = await import('payload')
+    const { createConfig } = await import('./src/payload.config.ts')
+    const { adminConfig } = await import('./src/config.ts')
+    const { migrations } = await import('./src/migrations/index.ts')
+    const config = createConfig({ ...adminConfig(), database: new URL(process.env.DATABASE_MIGRATION_URL) })
+    const payload = await getPayload({ config, disableOnInit: true })
+    await payload.db.migrate({ migrations: migrations.slice(0, Number(process.env.FIXTURE_MIGRATIONS)) })
+    await payload.destroy()
+    await payload.db.pool.end()
+  `], { cwd: root, timeout: 25_000, env: {
+    ...process.env, DATABASE_URL: runtime.href, DATABASE_MIGRATION_URL: migrator.href, FIXTURE_MIGRATIONS: String(count),
+  } })
+}
+
 function startup(runtime: URL) {
   return exec(process.execPath, ['--input-type=module', '-e', `
     const { getPayload } = await import('payload')
@@ -85,7 +101,7 @@ test('migrações concorrentes em base vazia registram uma execução por versã
     (SELECT count(*)::integer FROM pg_trigger WHERE tgname IN
       ('poc_security_barrier','poc_security_no_removal','poc_keep_audit','poc_audit')) AS triggers,
     to_regclass('public.poc_security_pending') IS NOT NULL AS indice`)
-  assert.deepEqual(schema, { triggers: 18, indice: true })
+  assert.deepEqual(schema, { triggers: 24, indice: true })
 })
 
 test('papel normal escreve conteúdo e acrescenta auditoria, e reexecução preserva o dado', async () => {
@@ -110,7 +126,7 @@ test('privilégios reais do runtime recusam DDL, remoção, alteração de prova
   for (const statement of [
     'CREATE TABLE public.fixture_ddl (id integer)', 'CREATE TEMP TABLE fixture_ddl (id integer)',
     'ALTER TABLE public.users DISABLE TRIGGER poc_security_barrier', 'DROP TABLE public.poc_security_effects',
-    'DELETE FROM public.patentes', 'TRUNCATE public.patentes', 'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
+    'DELETE FROM public.patentes', 'DELETE FROM public.categorias_atividades', 'TRUNCATE public.eventos_galeria', 'TRUNCATE public.patentes', 'DELETE FROM public.publicacoes', 'UPDATE public.poc_audit SET resultado = resultado', 'DELETE FROM public.poc_audit', 'TRUNCATE public.poc_audit',
     'UPDATE public.poc_security_intents SET estado = estado', 'DELETE FROM public.poc_security_effects',
     'UPDATE public.poc_recovery_guard SET bloqueado = FALSE', 'DELETE FROM public.payload_migrations',
     'SELECT * FROM ospapas_private.coordination_key',
@@ -224,6 +240,9 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
       poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem')`,
       `CREATE OR REPLACE TRIGGER poc_audit AFTER INSERT OR UPDATE ON membros FOR EACH ROW EXECUTE FUNCTION
       poc_audit_mutation('ativo','regional_id','patente_id','cargo','foto_midia_id','ordem','titulo','alt_no_uso')`],
+    ['ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (id)',
+      'ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (compromisso_id)'],
+    ['ALTER TABLE filantropia_galeria DISABLE TRIGGER poc_audit', 'ALTER TABLE filantropia_galeria ENABLE TRIGGER poc_audit'],
     ['ALTER TABLE membros ENABLE REPLICA TRIGGER poc_patente',
       'ALTER TABLE membros ENABLE TRIGGER poc_patente'],
     ['ALTER TABLE regionais_representantes DROP CONSTRAINT representantes_mesma_unidade; ALTER TABLE regionais_representantes ADD CONSTRAINT representantes_mesma_unidade FOREIGN KEY (membro_id) REFERENCES membros(id)',
@@ -353,19 +372,7 @@ test('a unicidade nacional e a elegibilidade resistem a escritas concorrentes', 
 
 test('evolução da base 04B mantém IDs, vínculos e metadados desconhecidos', async () => {
   const { runtime, migrator } = await fixture('upgrade')
-  await exec(process.execPath, ['--input-type=module', '-e', `
-    const { getPayload } = await import('payload')
-    const { createConfig } = await import('./src/payload.config.ts')
-    const { adminConfig } = await import('./src/config.ts')
-    const { migrations } = await import('./src/migrations/index.ts')
-    const config = createConfig({ ...adminConfig(), database: new URL(process.env.DATABASE_MIGRATION_URL) })
-    const payload = await getPayload({ config, disableOnInit: true })
-    await payload.db.migrate({ migrations: migrations.slice(0, 4) })
-    await payload.destroy()
-    await payload.db.pool.end()
-  `], { cwd: root, timeout: 25_000, env: {
-    ...process.env, DATABASE_URL: runtime.href, DATABASE_MIGRATION_URL: migrator.href,
-  } })
+  await applyLegacy(runtime, migrator, 4)
   const run = await postgres(migrator, await mkdtemp(join(dir, 'upgrade-')))
   await query(run, `
     INSERT INTO regionais (id,nome,tipo,slug) VALUES (31,'Legado fictício','regional','legado-organizacional');
@@ -402,19 +409,7 @@ test('desativação de patente concorrente impede nova atribuição e preserva v
 
 test('evolução da base 04C.02 reconcilia apenas patentes inequívocas e preserva as referências textuais', async () => {
   const { runtime, migrator } = await fixture('upgrade_pessoas')
-  await exec(process.execPath, ['--input-type=module', '-e', `
-    const { getPayload } = await import('payload')
-    const { createConfig } = await import('./src/payload.config.ts')
-    const { adminConfig } = await import('./src/config.ts')
-    const { migrations } = await import('./src/migrations/index.ts')
-    const config = createConfig({ ...adminConfig(), database: new URL(process.env.DATABASE_MIGRATION_URL) })
-    const payload = await getPayload({ config, disableOnInit: true })
-    await payload.db.migrate({ migrations: migrations.slice(0, 7) })
-    await payload.destroy()
-    await payload.db.pool.end()
-  `], { cwd: root, timeout: 25_000, env: {
-    ...process.env, DATABASE_URL: runtime.href, DATABASE_MIGRATION_URL: migrator.href,
-  } })
+  await applyLegacy(runtime, migrator, 7)
   const run = await postgres(migrator, await mkdtemp(join(dir, 'legacy-people-')))
   await query(run, `
     INSERT INTO regionais (id,nome,tipo,slug,pagina_propria,representantes)
@@ -433,4 +428,54 @@ test('evolução da base 04C.02 reconcilia apenas patentes inequívocas e preser
     )`), '3')
   assert.equal(await query(run, "SELECT referencia_historica FROM regionais_representantes WHERE _parent_id = 51"), 'Nome histórico')
   assert.equal(await query(run, 'SELECT membro_id FROM diretoria WHERE id = 71'), '61')
+})
+
+test('migração da 04C.03 recusa vínculos legados duplicados e preserva os registros até revisão', async () => {
+  const { runtime, migrator } = await fixture('upgrade_atividades')
+  await applyLegacy(runtime, migrator, 9)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'legacy-activities-')))
+  await query(run, `
+    INSERT INTO regionais (id,nome,tipo,slug,pagina_propria) VALUES (51,'Unidade anterior','regional','atividades-legadas',true);
+    INSERT INTO midias (id,uuid,arquivo,tipo,tamanho,operador,regional_id) VALUES
+      (57,'foto-legada','foto.jpg','imagem',100,1,51), (58,'video-legado','video.mp4','video',120,1,51);
+    INSERT INTO agenda (id,titulo,regional_id,capa_midia_id,_status) VALUES (61,'Agenda anterior',51,57,'published');
+    INSERT INTO _agenda_v (id,parent_id,version_titulo,version_regional_id,version_capa_midia_id,version__status)
+      VALUES (62,61,'Rascunho anterior',51,57,'draft');
+    INSERT INTO eventos (id,titulo,regional_id,capa_midia_id,video_midia_id,compromisso_id) VALUES
+      (71,'Evento anterior',51,57,58,61),(72,'Vínculo duplicado',51,57,58,61);
+  `)
+  await assert.rejects(migrate(runtime, migrator), { code: 1 })
+  assert.equal(await query(run, 'SELECT count(*) FROM payload_migrations'), '9')
+  assert.equal(await query(run, 'SELECT count(*) FROM eventos WHERE compromisso_id = 61'), '2')
+  await query(run, 'UPDATE eventos SET compromisso_id = NULL WHERE id = 72')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, `SELECT EXISTS (
+    SELECT FROM agenda a JOIN _agenda_v v ON v.parent_id = a.id JOIN eventos e ON e.compromisso_id = a.id
+    WHERE a.id = 61 AND v.id = 62 AND e.id = 71 AND a.capa_midia_id = 57 AND v.version_capa_midia_id = 57
+      AND e.video_midia_id = 58 AND a.periodo IS NULL AND v.version_periodo IS NULL AND e.periodo IS NULL
+  )`), 't')
+  assert.equal(await query(run, 'SELECT count(*) FROM patentes'), '5')
+  assert.equal(await query(run, 'SELECT count(*) FROM categorias_atividades WHERE agenda AND eventos'), '9')
+  assert.equal(await query(run, 'SELECT count(*) FROM tipos_filantropia'), '12')
+})
+
+test('atribuição concorrente bloqueia no catálogo e mantém a categoria histórica', async () => {
+  const pool = mediaPool(payload)
+  const { rows: [event] } = await pool.query("INSERT INTO eventos (titulo,categoria_id) VALUES ('Histórico',9) RETURNING id")
+  const control = await pool.connect()
+  try {
+    await control.query('BEGIN')
+    await control.query('UPDATE categorias_atividades SET eventos = false WHERE id = 9')
+    const requested = pool.query("INSERT INTO eventos (titulo,categoria_id) VALUES ('Concorrente',9)")
+    const check = assert.rejects(requested, { code: '23514', constraint: 'categoria_aplicavel' })
+    await control.query('COMMIT')
+    await check
+    const { rows: [updated] } = await pool.query("UPDATE eventos SET titulo = 'Histórico revisto' WHERE id = $1 RETURNING categoria_id", [event.id])
+    assert.equal(updated.categoria_id, 9)
+  } finally {
+    await control.query('ROLLBACK')
+    await pool.query('UPDATE categorias_atividades SET eventos = true WHERE id = 9')
+    control.release()
+  }
 })

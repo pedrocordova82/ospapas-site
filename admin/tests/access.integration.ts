@@ -2,7 +2,7 @@ import { fixtureDatabase } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
 import { spawn, type ChildProcess } from 'node:child_process'
-import { randomBytes } from 'node:crypto'
+import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
 import { cp, mkdtemp, rm } from 'node:fs/promises'
 import { createServer } from 'node:net'
@@ -12,6 +12,7 @@ import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { createLocalReq, getPayload, type Payload } from 'payload'
 import { postgres, query } from '../src/security/recovery-db.ts'
+import { mediaPool } from '../src/media/model.ts'
 
 type Doc = { id: number; [key: string]: unknown }
 type Page = { docs: Doc[]; totalDocs: number; totalPages: number }
@@ -122,6 +123,8 @@ async function stop() {
   }
 }
 
+const approvedAgenda = { categoria: 1, organizador: 'Organização fictícia', situacao: 'confirmado', periodo: { inicio: { ano: 2026 } } }
+
 before(async () => {
   await assertDisposableDatabase()
   const { default: config } = await import('../src/payload.config.ts')
@@ -143,11 +146,11 @@ before(async () => {
   rio = await login(regionEmail('rio'))
   membroDF = await write('membros', brasilia, { patente: 2, ordem: 0, titulo: 'Integrante Brasília' }, true)
   membroRJ = await write('membros', rio, { patente: 2, ordem: 0, titulo: 'Integrante Rio' }, true)
-  agendaDF = await write('agenda', brasilia, { titulo: 'Compromisso Brasília', _status: 'published' }, true)
-  agendaRJ = await write('agenda', rio, { titulo: 'Compromisso Rio', _status: 'published' }, true)
+  agendaDF = await write('agenda', brasilia, { ...approvedAgenda, titulo: 'Compromisso Brasília', _status: 'published' }, true)
+  agendaRJ = await write('agenda', rio, { ...approvedAgenda, titulo: 'Compromisso Rio', _status: 'published' }, true)
   eventoDF = await write('eventos', brasilia, { titulo: 'Evento Brasília', compromisso: agendaDF.id }, true)
   eventoRJ = await write('eventos', rio, { titulo: 'Evento Rio', compromisso: agendaRJ.id }, true)
-  nacional = await write('agenda', geral, { titulo: 'Compromisso nacional', _status: 'published' }, true)
+  nacional = await write('agenda', geral, { ...approvedAgenda, titulo: 'Compromisso nacional', _status: 'published' }, true)
   await write('eventos', geral, { titulo: 'Evento nacional', compromisso: nacional.id }, true)
   diretor = await write('diretoria', geral, { cargo: 'Diretor fictício', ordem: 0, nomePublico: 'Nome nacional aprovado', membro: membroDF.id }, true)
 })
@@ -276,7 +279,7 @@ test('Regional cria e publica rascunho sem aprovação central', async () => {
   assert.equal((await json<Doc>(await api(`agenda/${draft.id}?draft=true`, brasilia2))).titulo, 'Rascunho Brasília')
   await denied(await api(`agenda/${draft.id}?draft=true`, rio))
   await denied(await api(`agenda/${draft.id}?draft=true`))
-  const published = await write(`agenda/${draft.id}`, brasilia, { titulo: 'Publicado Brasília', _status: 'published' })
+  const published = await write(`agenda/${draft.id}`, brasilia, { ...approvedAgenda, titulo: 'Publicado Brasília', _status: 'published' })
   assert.equal(published._status, 'published')
   assert.equal((await persisted('agenda', draft.id)).titulo, 'Publicado Brasília')
 })
@@ -318,6 +321,151 @@ test('Local API com contexto autenticado aplica filtros, população e autoriza�
   assert.equal((await persisted('membros', membroRJ.id)).titulo, 'Integrante Rio')
   const result = await payload.update({ collection: 'membros', id: membroDF.id, data: { patente: 3 }, ...access })
   assert.equal(result.patente, 3)
+})
+
+test('catálogos oficiais são estáveis, autorizados por perfil e mantêm vínculos desativados', async () => {
+  const categories = await json<Page>(await api('categoriasAtividades?limit=100', brasilia))
+  assert.deepEqual(categories.docs.map(doc => doc.nome), [
+    'Sede Aberta', 'Bate e Volta', 'Encontro Nacional', 'Encontro Motociclístico', 'Aniversário',
+    'Confraternização', 'Ação Social', 'Inauguração', 'Outros',
+  ])
+  assert.ok(categories.docs.every(doc => doc.ativo && doc.agenda && doc.eventos))
+  const types = await json<Page>(await api('tiposFilantropia?limit=100', geral))
+  assert.deepEqual(types.docs.map(doc => doc.nome), [
+    'Doação de alimentos', 'Doação de roupas e agasalhos', 'Doação de materiais de higiene', 'Doação de brinquedos',
+    'Doação de materiais escolares', 'Doação financeira', 'Campanha de arrecadação', 'Visita solidária',
+    'Inclusão e lazer', 'Trabalho voluntário', 'Doação de sangue', 'Outros',
+  ])
+  const ranks = await json<Page>(await api('patentes?limit=100', geral))
+  assert.deepEqual(ranks.docs.slice(0, 5).map(doc => doc.nome), ['Nômade', 'Cardeal', 'Bispo', 'Bispa', 'Padre'])
+  await denied(await api('tiposFilantropia', brasilia))
+  const category = await write('categoriasAtividades', geral, { nome: 'Categoria de teste', codigo: 'teste_aplicabilidade' }, true)
+  const path = `categoriasAtividades/${category.id}`
+  const agenda = await write('agenda?draft=true', brasilia, { titulo: 'Compromisso de catálogo', categoria: category.id }, true)
+  await denied(await api(path, brasilia, 'PATCH', { ativo: false }))
+  await denied(await api(path, geral, 'PATCH', { codigo: 'mutacao' }), [403])
+  await denied(await api(path, geral, 'DELETE'))
+  await write(path, geral, { ativo: false })
+  await denied(await api('agenda?draft=true', brasilia, 'POST', { titulo: 'Novo', categoria: category.id }), [400])
+  assert.equal((await write(`agenda/${agenda.id}?draft=true`, brasilia, { local: 'Local revisto' })).categoria, category.id)
+  await write(path, geral, { ativo: true, eventos: false })
+  await denied(await api('eventos', brasilia, 'POST', { titulo: 'Novo', categoria: category.id }), [400])
+  await write(path, geral, { eventos: true })
+  await write('eventos', brasilia, { titulo: 'Novo', categoria: category.id }, true)
+})
+
+test('Agenda preserva situações explícitas e rascunhos, e Eventos reaproveitam compromisso uma vez no mesmo âmbito', async () => {
+  const draft = await write('agenda?draft=true', brasilia, {}, true)
+  const path = `agenda/${draft.id}`
+  await denied(await api(path, brasilia, 'PATCH', { _status: 'published' }), [400])
+  await denied(await api(path + '?draft=true', brasilia, 'PATCH', { linkMapa: 'javascript:void(0)' }), [400])
+  await denied(await api(path + '?draft=true', brasilia, 'PATCH', { horario: '24:00' }), [400])
+  for (const situation of ['a_confirmar', 'confirmado', 'adiado', 'cancelado', 'realizado']) {
+    const date = situation === 'adiado' ? { indefinido: true, previsao: { ano: 2029 } } : { inicio: { ano: 1988 } }
+    assert.equal((await write(path, brasilia, {
+      ...approvedAgenda, titulo: 'Reunião fictícia', descricao: 'Descrição fictícia', local: 'Local fictício',
+      periodo: date, horario: '01:30', situacao: situation, _status: 'published', destaque: true,
+    })).situacao, situation)
+  }
+  const eventCount = (await json<Page>(await api('eventos', brasilia))).totalDocs
+  await denied(await api('eventos', rio, 'POST', { reaproveitarCompromisso: draft.id }), [403])
+  await denied(await api(`agenda/${nacional.id}`, brasilia, 'PATCH', { destaque: true }), [403, 404])
+  const responses = await Promise.all([1, 2].map(() => api('eventos', brasilia, 'POST', { reaproveitarCompromisso: draft.id })))
+  assert.equal(responses.filter(response => response.status === 201).length, 1)
+  await denied(responses.find(response => response.status !== 201)!, [400, 409])
+  const event = (await json<{ doc: Doc }>(responses.find(response => response.status === 201)!, 201)).doc
+  assert.equal((event.compromisso as Doc).id, draft.id)
+  assert.equal(event.titulo, 'Reunião fictícia')
+  assert.equal(event.local, 'Local fictício')
+  assert.deepEqual(event.periodo, { inicio: { ano: 1988 } })
+  assert.equal((await json<Page>(await api('eventos', brasilia))).totalDocs, eventCount + 1)
+  await write(path, brasilia, { titulo: 'Origem revisada', _status: 'published' })
+  assert.equal((await json<Doc>(await api(`eventos/${event.id}`, brasilia))).titulo, event.titulo)
+  await denied(await api(`eventos/${event.id}/validar-publicacao`, brasilia, 'POST'), [400])
+  await write('eventos', brasilia, {}, true)
+})
+
+test('Filantropia é privada do Geral e exige nova confirmação quando os indicadores mudam', async () => {
+  const fields = { titulo: 'Ação fictícia', cidade: 'Cidade fictícia', estado: 'DF', descricao: 'Ação histórica fictícia',
+    apresentacao: 'historica', periodo: { inicio: { ano: 1975 } }, regional: df.id, responsabilidadeRegional: true,
+    tiposAcao: [{ tipo: 1 }, { tipo: 2 }],
+  }
+  const action = await write('filantropia', geral, { ...fields, regional: undefined }, true)
+  const path = `filantropia/${action.id}`
+  const validate = (user = geral) => api(path + '/validar-publicacao', user, 'POST')
+  await denied(await api(path, brasilia))
+  await denied(await api(path, brasilia, 'PATCH', { ativo: false }))
+  await denied(await api('filantropia', brasilia, 'POST', fields))
+  await denied(await validate(brasilia))
+  await denied(await validate(), [400])
+  await write(path, geral, { regional: df.id })
+  assert.ok(action.quantidadeBeneficiarios == null)
+  assert.ok(action.publicoAtendidoInstituicao == null)
+  await json(await validate())
+  await denied(await api(path, geral, 'PATCH', { tiposAcao: [{ tipo: 1 }, { tipo: 1 }] }), [400])
+  await denied(await api(path, geral, 'PATCH', { quantidadeBeneficiarios: 0.5 }), [400])
+  await write('tiposFilantropia/2', geral, { ativo: false })
+  await write(path, geral, { apresentacao: 'recente', tiposAcao: [{ tipo: 1 }, { tipo: 2 }] })
+  await denied(await api('filantropia', geral, 'POST', fields), [400])
+  await write('tiposFilantropia/2', geral, { ativo: true })
+  const evidence = { verificar: true, evidencia: 'confirmacao_interna_ficticia' }
+  await write(path, geral, { quantidadeBeneficiarios: 5, publicoAtendidoInstituicao: 280, confirmacao: evidence })
+  await json(await validate())
+  await write(path, geral, { quantidadeBeneficiarios: 6 })
+  await denied(await validate(), [400])
+  await write(path, geral, { confirmacao: evidence })
+  await json(await validate())
+  const audit = await json<{ eventos: object[] }>(await api('auditoria', geral))
+  assert.doesNotMatch(JSON.stringify(audit), /confirmacao_interna_ficticia/)
+  const regionalAudit = await json<{ eventos: { entidade: string }[] }>(await api('auditoria', brasilia))
+  assert.ok(regionalAudit.eventos.every(row => !row.entidade.startsWith('filantropia')))
+})
+
+test('divulgação de mídia exige verificação explícita por uso, versão e ação', async () => {
+  const pool = mediaPool(payload)
+  const describe = 'Imagem sintética para a integração'
+  const assets = await Promise.all(['b', 'c'].map(async (hex) => {
+    const { rows: [row] } = await pool.query<{ id: number }>(
+      `INSERT INTO midias (uuid,arquivo,tipo,tamanho,operador,fase,publicado,digest,alt,otimizado)
+       VALUES ($1,'teste.jpg','imagem',20,$2,'pronta',true,$3,$4,$5) RETURNING id`,
+      [randomUUID(), geral.user.id, hex.repeat(64), describe, `fixture/${hex}/otimizado`],
+    )
+    return row.id
+  }))
+  const event = await write('eventos', geral, {
+    categoria: 1, titulo: 'Evento antigo', descricao: 'Evento histórico', periodo: { inicio: { ano: 1976 } },
+    capaMidia: assets[0], altNoUso: '   ',
+  }, true)
+  const eventPath = `eventos/${event.id}`
+  await denied(await api(eventPath + '/validar-publicacao', geral, 'POST'), [403])
+  await write(eventPath, geral, { altNoUso: describe, galeria: assets.map(midia => ({ midia })) })
+  await json(await api(eventPath + '/validar-publicacao', geral, 'POST'))
+  await denied(await api('eventos', brasilia, 'POST', { galeria: [{ midia: assets[0] }] }), [403])
+  const fields = { titulo: 'Ação histórica', cidade: 'Cidade fictícia', estado: 'DF', descricao: 'Descrição fictícia',
+    periodo: { inicio: { ano: 1981 } }, apresentacao: 'historica' }
+  const action = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0] }] }, true)
+  const path = `filantropia/${action.id}`
+  const validate = () => api(path + '/validar-publicacao', geral, 'POST')
+  await denied(await validate(), [400])
+  const item = (action.galeria as Doc[])[0]
+  await denied(await api(path, geral, 'PATCH', { regional: df.id }), [403])
+  const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'uso_interno_ficticio' }
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
+  await json(await validate())
+  await pool.query("UPDATE midias SET otimizado = 'fixture/nova-versao' WHERE id = $1", [assets[0]])
+  await denied(await validate(), [400])
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
+  await json(await validate())
+  const clone = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0], divulgacao: { ...grant, verificar: false } }] }, true)
+  await denied(await api(`filantropia/${clone.id}/validar-publicacao`, geral, 'POST'), [400])
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1] }] })
+  await denied(await validate(), [400])
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
+  await json(await validate())
+  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: { situacao: 'revogada' } }] })
+  await denied(await validate(), [400])
+  const audit = await json<{ eventos: object[] }>(await api('auditoria', geral))
+  assert.doesNotMatch(JSON.stringify(audit), /uso_interno_ficticio|divulgacao_assinatura|divulgacao_evidencia/)
 })
 
 test('Conta regional só consulta a si e pode trocar a própria senha', async () => {

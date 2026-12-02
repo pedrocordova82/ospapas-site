@@ -94,6 +94,9 @@ export function organizationConflict(error: unknown): string | undefined {
     if (error.constraint === 'representantes_mesma_unidade') return 'Resolva os vínculos de representação antes de transferir o membro.'
     if (error.constraint === 'patente_ativa') return 'Informe uma patente ativa.'
     if (error.constraint === 'users_escopo') return 'A unidade atribuída é incompatível com o perfil.'
+    if (error.constraint === 'eventos_compromisso_unico') return 'Este compromisso já está vinculado a um evento.'
+    if (error.constraint === 'categoria_aplicavel') return 'Categoria inativa ou incompatível com o módulo.'
+    if (error.constraint === 'atividade_escopo') return 'O vínculo e a titularidade devem preservar o âmbito da atividade.'
   }
   if ('cause' in error) return organizationConflict(error.cause)
 }

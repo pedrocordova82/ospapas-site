@@ -1,3 +1,5 @@
+import { agendaFields, charityFields, eventFields, validateActivity, validatePublicationEndpoint } from '../domain/activities.ts'
+import { catalog } from '../domain/catalogs.ts'
 import { applicationEnvironment } from '../config.ts'
 import { experimentalBootstrap } from '../experimental.ts'
 import { APIError, type Access, type CollectionBeforeChangeHook, type CollectionBeforeOperationHook, type CollectionConfig, type Field } from 'payload'
@@ -220,7 +222,7 @@ function regionalContent(slug: string, plural: string, fields: Field[] = []): Co
     },
     hooks: { beforeOperation: [validateContentInput], beforeChange: [ownership] },
     fields: [
-      { name: 'titulo', type: 'text', label: 'Título', required: true },
+      { name: 'titulo', type: 'text', label: 'Título', required: slug === 'membros' },
       regionalField(slug === 'membros'),
       activeField,
       ...fields,
@@ -255,9 +257,10 @@ const restoreAgenda: CollectionBeforeOperationHook = async ({ operation, args, r
   if (!args.draft) throw new APIError('Restaure a versão como rascunho e publique em uma ação separada.', 400)
 }
 const agenda: CollectionConfig = {
-  ...regionalContent('agenda', 'Agenda', [coverField]),
+  ...regionalContent('agenda', 'Agenda', [coverField, ...agendaFields]),
+  endpoints: [validatePublicationEndpoint('agenda')],
   versions: { drafts: true, maxPerDoc: 15 },
-  hooks: { beforeOperation: [validateContentInput, restoreAgenda], beforeChange: [ownership, validateCover] },
+  hooks: { beforeOperation: [validateContentInput, restoreAgenda], beforeChange: [ownership, validateCover, validateActivity] },
   access: {
     create: canUsePanel,
     read: contentScope,
@@ -274,6 +277,7 @@ const validateAgendaLink: CollectionBeforeChangeHook = async ({ data, originalDo
   const compromisso = await req.payload.findByID({
     collection: 'agenda',
     id,
+    draft: true,
     depth: 0,
     req,
     overrideAccess: false,
@@ -286,13 +290,25 @@ const validateAgendaLink: CollectionBeforeChangeHook = async ({ data, originalDo
   return data
 }
 const eventos: CollectionConfig = {
+  endpoints: [validatePublicationEndpoint('eventos')],
   ...regionalContent('eventos', 'Eventos', [
     { name: 'compromisso', type: 'relationship', relationTo: 'agenda' },
     coverField,
-    { name: 'videoMidia', type: 'relationship', relationTo: 'midias', label: 'Vídeo experimental', maxDepth: 0 },
+    { name: 'videoMidia', type: 'relationship', relationTo: 'midias', label: 'Vídeo legado', maxDepth: 0 },
+    ...eventFields,
   ]),
-  hooks: { beforeOperation: [validateContentInput], beforeChange: [ownership, validateAgendaLink, validateCover, validateVideo] },
+  hooks: { beforeOperation: [validateContentInput], beforeChange: [ownership, validateActivity, validateAgendaLink, validateCover, validateVideo] },
 }
+const filantropia: CollectionConfig = {
+  slug: 'filantropia',
+  labels: { singular: 'Ação filantrópica', plural: 'Filantropia' },
+  admin: { useAsTitle: 'titulo' },
+  access: { create: geral, read: geral, update: geral, delete: denyDelete },
+  fields: [{ name: 'titulo', type: 'text' }, regionalField(), activeField, ...charityFields],
+  hooks: { beforeOperation: [validateContentInput], beforeChange: [validateActivity] },
+  endpoints: [validatePublicationEndpoint('filantropia')],
+}
+
 const manageBoard: Access = (args) => {
   if (!geral(args)) return false
   rejectNested(args.data?.membro)
@@ -319,4 +335,4 @@ const diretoria: CollectionConfig = {
   ],
 }
 
-export const collections = [users, regionais, membros, agenda, eventos, diretoria, patentes]
+export const collections = [users, regionais, membros, agenda, eventos, diretoria, patentes, catalog(true), catalog(false), filantropia]

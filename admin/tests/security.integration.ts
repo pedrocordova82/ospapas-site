@@ -1,4 +1,4 @@
-import { seedLegacyPeople } from './legacy-people-fixture.ts'
+import { seedLegacyActivities, seedLegacyPeople } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
@@ -17,7 +17,7 @@ import { getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
-import { closeStorage, storage } from '../src/media/storage.ts'
+import { closeStorage, fetchObject, storage } from '../src/media/storage.ts'
 import { workOnce } from '../src/media/worker.ts'
 import { fileKey, hash, jsonBytes } from '../src/publication/contract.ts'
 import { stableID } from '../src/publication/projection.ts'
@@ -134,7 +134,7 @@ function submit(token: string, acao: 'publicar' | 'revogar', fields: object) {
 }
 
 const selection = (colecao: string, { id }: Doc) => ({ colecao, id })
-const publishAgenda = (token = regional) => submit(token, 'publicar', { registros: [selection('agenda', agenda)] })
+const publishUnit = (token = regional) => submit(token, 'publicar', { registros: [selection('sedes', unit)] })
 
 async function run(status = 'publicado') {
   const result = await publishOnce(payload)
@@ -186,7 +186,9 @@ before(async () => {
   director = await write('diretoria', general, {
     nomePublico: 'Nome nacional inicial', cargo: 'Diretora fictícia', ordem: 2, altNoUso: 'Retrato nacional anterior',
   })
-  agenda = await write('agenda', regional, { titulo: 'Agenda segura', _status: 'published' })
+  agenda = await write('agenda', regional, { titulo: 'Agenda segura', _status: 'published', categoria: 1,
+    organizador: 'Organizador fictício', situacao: 'confirmado', periodo: { inicio: { ano: 2026 } },
+  })
   await write(`agenda/${agenda.id}?draft=true`, regional, { titulo: 'Revisão de agenda privada', _status: 'draft' }, 'PATCH')
   const bytes = await sharp({ create: { width: 40, height: 60, channels: 3, background: 'blue' } }).png().toBuffer()
   cover = await readyAsset('imagem', bytes)
@@ -209,8 +211,15 @@ before(async () => {
   await write(`regionais/${otherUnit.id}`, other, { sobre: 'Descrição fictícia de Beta', capaMidia: otherCover.id }, 'PATCH')
   await submit(general, 'publicar', { registros: [selection('sedes', unit), selection('sedes', otherUnit)] })
   await run()
-  await submit(regional, 'publicar', { registros: [selection('eventos', event), selection('agenda', agenda)] })
+  await publishUnit()
   await run()
+  const get = async (id: number) => {
+    const { rows: [row] } = await mediaPool(payload).query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id = $1', [id])
+    return Buffer.from(await (await fetchObject(row.otimizado)).Body!.transformToByteArray())
+  }
+  await seedLegacyActivities(payload, store, {
+    agenda: agenda.id, event: event.id, unit: unit.id, cover: await get(cover.id), video: await get(Number(event.videoMidia)),
+  })
   legacyPeople = await seedLegacyPeople(payload, store, { member: member.id, unit: unit.id, directors: [director.id] })
 })
 
@@ -283,7 +292,7 @@ test('auditoria de pessoas registra alterações isoladas de nome e alt no escop
 
 test('Conta Regional de unidade desativada perde login, acesso de conteúdo e publicação pendente', async () => {
   const previous = await store.pointer()
-  const pending = await publishAgenda()
+  const pending = await publishUnit()
   const png = await sharp({ create: { width: 24, height: 24, channels: 3, background: 'yellow' } }).png().toBuffer()
   const reserved = await json<{ id: number; uuid: string }>(api('midias/reserva', regional, 'POST', {
     arquivo: 'suspenso.png', tipo: 'imagem', tamanho: png.length,
@@ -346,7 +355,7 @@ test('Transferências concorrentes e edição com revisão antiga devolvem confl
 
 test('Revogação de aprovação de mídia entre preparo e ativação mantém a release anterior', async () => {
   const previous = await store.pointer()
-  const job = await submit(regional, 'publicar', { registros: [selection('eventos', event)] })
+  const job = await publishUnit()
   const outcome = await publishOnce(payload, 'dev', {
     beforeActivate: async () => {
       await expect(await api(`midias/${cover.uuid}/retirar-aprovacao`, regional, 'POST'), 403)
@@ -367,7 +376,7 @@ test('Revogação de aprovação de mídia entre preparo e ativação mantém a 
 
 test('Perda da conexão antes da escrita preserva o manifesto e permite retomar com autorização vigente', async () => {
   const previous = await store.pointer()
-  const job = await publishAgenda()
+  const job = await publishUnit()
   const interrupted = await publishOnce(payload, 'dev', { beforeActivate: interruptPublisher })
   assert.equal(interrupted?.status, 'processando')
   assert.deepEqual(await store.pointer(), previous)
@@ -378,7 +387,7 @@ test('Perda da conexão antes da escrita preserva o manifesto e permite retomar 
 })
 
 test('Resposta perdida após escrita no Moto é reconciliada sem regravar o manifesto', async () => {
-  const job = await publishAgenda()
+  const job = await publishUnit()
   const apiClient = storage().client
   const name = 'perdaRespostaManifesto'
   apiClient.middlewareStack.add((next, context) => async args => {
@@ -404,7 +413,7 @@ test('Resposta perdida após escrita no Moto é reconciliada sem regravar o mani
 
 test('Após perder a conexão durante a ativação, a barreira invalida a escrita atrasada antes de confirmar revogação', async () => {
   const previous = await store.pointer()
-  const job = await publishAgenda()
+  const job = await publishUnit()
   const entered = Promise.withResolvers<void>()
   const release = Promise.withResolvers<void>()
   const apiClient = storage().client
@@ -460,7 +469,7 @@ async function captureBackup() {
 }
 
 test('Backup real guarda banco comprimido, registros e objetos referenciados com autenticação criptográfica', async () => {
-  await publishAgenda()
+  await publishUnit()
   archivedRelease = (await publicManifest()).ativa.id
   recovery = await captureBackup()
   assert.ok(recovery.dumpBytes > 0 && recovery.objects >= 16)
