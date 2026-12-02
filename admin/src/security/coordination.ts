@@ -119,7 +119,7 @@ async function establish(payload: Payload, intent: Intent, entry: Registered, en
   try {
     if (observed) {
       const { rows } = await pool.query(
-        "SELECT id FROM publicacoes WHERE ambiente = $1 AND release = $2 AND pedido->>'acao' = 'revogar'",
+        "SELECT id FROM publicacoes WHERE ambiente = $1 AND release = $2 AND pedido->>'acao' IN ('revogar','revogar_midia')",
         [intent.ambiente, observed.id],
       )
       if (rows.length) {

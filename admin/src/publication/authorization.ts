@@ -37,7 +37,7 @@ export async function publicationRefusal(
     if (unit?.ativo !== true) return 'autorizacao_revogada'
   }
 
-  if (pedido.acao === 'restaurar' || pedido.acao === 'revogar') {
+  if (pedido.acao === 'restaurar' || pedido.acao === 'revogar' || pedido.acao === 'revogar_midia') {
     if (operator.perfil !== 'geral' || caller.perfil !== 'geral') return 'autorizacao_revogada'
     return
   }

@@ -1,4 +1,4 @@
-import { agendaFields, charityFields, eventFields, validateActivity, validatePublicationEndpoint } from '../domain/activities.ts'
+import { agendaFields, charityFields, confirmCharityUses, eventFields, validateActivity, validatePublicationEndpoint } from '../domain/activities.ts'
 import { catalog } from '../domain/catalogs.ts'
 import { applicationEnvironment } from '../config.ts'
 import { experimentalBootstrap } from '../experimental.ts'
@@ -305,7 +305,7 @@ const filantropia: CollectionConfig = {
   admin: { useAsTitle: 'titulo' },
   access: { create: geral, read: geral, update: geral, delete: denyDelete },
   fields: [{ name: 'titulo', type: 'text' }, regionalField(), activeField, ...charityFields],
-  hooks: { beforeOperation: [validateContentInput], beforeChange: [validateActivity] },
+  hooks: { beforeOperation: [validateContentInput], beforeChange: [validateActivity], afterChange: [confirmCharityUses] },
   endpoints: [validatePublicationEndpoint('filantropia')],
 }
 

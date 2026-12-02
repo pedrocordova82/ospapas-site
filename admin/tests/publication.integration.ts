@@ -408,26 +408,29 @@ test('Derivado ausente ou incompatível e perda de aprovação da capa impedem a
   await expect(await api(`midias/${dfCover.uuid}/publicar`, df, 'POST', { alt: 'Retângulo vermelho fictício' }), 200)
   await assertReleasePreserved(old)
   const afterApproval = await metadata()
+  await repeat(pending)
+  await run('falhou')
+  assert.equal((await storedJob(pending)).erro, 'autorizacao_midia_revogada')
   const saved = await fetchObject(dfCover.otimizado)
   const backup = join(dir, 'backup.webp')
   await writeFile(backup, Buffer.from(await saved.Body!.transformToByteArray()))
   await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
-  await repeat(pending)
+  const confirmed = await enqueue(publication(selected('sedes', dfUnit)), df)
   await run('falhou')
-  assert.equal((await storedJob(pending)).erro, 'midia_ausente')
+  assert.equal((await storedJob(confirmed)).erro, 'midia_ausente')
   assert.deepEqual(await metadata(), afterApproval)
   const active = await load()
   assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
   const corrupted = join(dir, 'corrompido.webp')
   await writeFile(corrupted, Buffer.from('bytes diferentes da versão confirmada'))
   await storeFile(dfCover.otimizado, corrupted, 'image/webp')
-  await repeat(pending)
+  await repeat(confirmed)
   await run('falhou')
-  assert.equal((await storedJob(pending)).erro, 'midia_invalida')
+  assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
   assert.deepEqual(await metadata(), afterApproval)
   await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
   await storeFile(dfCover.otimizado, backup, 'image/webp')
-  await repeat(pending)
+  await repeat(confirmed)
   await run()
 })
 
@@ -886,6 +889,118 @@ test('releases v1 de pessoas preservam leitura, retirada, restauração autoriza
   await run('falhou')
   assert.equal((await storedJob(rejected)).erro, 'restauracao_indisponivel')
   await assertReleasePreserved(safe)
+})
+
+test('revogação por utilização bloqueia ativação e rollback sem retirar arquivo compartilhado', async () => {
+  const unit = await write('regionais', geral, { nome: 'Sede para autorização por uso', tipo: 'regional', slug: 'pub-revogacao-uso' })
+  const pixels = await sharp({ create: { width: 30, height: 24, channels: 3, background: '#1f839c' } }).png().toBuffer()
+  const image = await asset(geral, 'imagem', pixels, unit.id)
+  await expect(await api(`midias/${image.uuid}/publicar`, geral, 'POST', { alt: 'Capa de teste da revogação' }), 200)
+  await write(`regionais/${unit.id}`, geral, { sobre: 'Sede para a revogação', capaMidia: image.id }, true)
+  const companion = await write('eventos', geral, { regional: unit.id, capaMidia: image.id })
+  const { utilizacoes: uses } = await json<{ utilizacoes: { id: string; entidade: string; registro: number; estado: string }[] }>(
+    await api(`midias/${image.uuid}/utilizacoes`, geral), 200)
+  const coverUse = uses.find(use => use.entidade === 'regionais' && use.registro === unit.id)!
+  const eventUse = uses.find(use => use.entidade === 'eventos' && use.registro === companion.id)!
+  assert.ok(coverUse && eventUse)
+  assert.notEqual(coverUse.id, eventUse.id)
+  assert.equal(coverUse.estado, 'pendente')
+  const grant = () => api(`midias/${image.uuid}/utilizacoes/${eventUse.id}/autorizar`, geral, 'POST', { finalidade: 'site_institucional' })
+  await expect(await grant(), 201)
+  await enqueue(publication(selected('sedes', unit)))
+  await run()
+  const previous = await metadata()
+  const publicKey = (await load()).snapshot.sedes.find(row => row.id === stableID('sedes', unit.id))!.capa!.arquivo
+  await enqueue(publication(selected('sedes', unit)))
+  await run()
+  const safe = await metadata()
+  const pending = await enqueue(publication(selected('sedes', unit)))
+  const revocation = { ambiente: 'dev', acao: 'revogar_midia', alcance: 'utilizacao', midia: image.uuid,
+    uso: coverUse.id, motivo: 'Retirada de autorização contextual de teste' }
+  await expect(await request(revocation, df), 403)
+  let job: Enqueued | undefined
+  const outcome = await publishOnce(payload, 'dev', { beforeActivate: async () => { job = await enqueue(revocation) } })
+  assert.ok(job)
+  assert.equal(outcome?.status, 'falhou')
+  assert.equal((await enqueue(revocation)).id, job.id)
+  assert.equal((await storedJob(pending)).erro, 'autorizacao_midia_revogada')
+  await assertReleasePreserved(safe)
+  await run()
+  assert.equal((await storedJob(job)).estado, 'publicado')
+  assert.equal((await json<{ efeitoPublico: string }>(await api(`publicacoes/${job.id}/revogacao-midia`, geral), 200)).efeitoPublico,
+    'pendente_contrato_v1')
+  await expect(await fetch(demo + '/' + publicKey), 200)
+  await expect(await request(publication(selected('sedes', unit)), geral), 409)
+  await write(`regionais/${unit.id}`, geral, { capaMidia: null }, true)
+  await write(`regionais/${unit.id}`, geral, { capaMidia: image.id }, true)
+  await expect(await request(publication(selected('sedes', unit)), geral), 409)
+  const rollback = await enqueue({ ambiente: 'dev', acao: 'restaurar', release: previous.value.ativa.id })
+  await run('falhou')
+  assert.equal((await storedJob(rollback)).erro, 'conteudo_revogado')
+  const { utilizacoes: updated } = await json<{ utilizacoes: typeof uses }>(await api(`midias/${image.uuid}/utilizacoes`, geral), 200)
+  assert.equal(updated.find(use => use.id === coverUse.id)?.estado, 'revogada')
+  assert.equal(updated.find(use => use.id === eventUse.id)?.estado, 'vigente')
+
+  const global = await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: image.uuid,
+    motivo: 'Impedimento global de teste' })
+  await expect(await grant(), 409)
+  await run()
+  assert.equal((await json<{ efeitoPublico: string }>(await api(`publicacoes/${global.id}/revogacao-midia`, geral), 200)).efeitoPublico,
+    'bloqueio_gateway_v1')
+  await expect(await fetch(demo + '/' + publicKey), 404)
+  assert.ok(!(await load()).snapshot.sedes.some(row => row.id === stableID('sedes', unit.id)))
+
+  const pool = mediaPool(payload)
+  const readVersion = async () => (await pool.query('SELECT versao_atual FROM midias WHERE id=$1', [image.id])).rows[0].versao_atual
+  const originalVersion = await readVersion()
+  await expect(await api(`midias/${image.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [image.id])
+  await workOnce(payload)
+  assert.notEqual(await readVersion(), originalVersion)
+  await expect(await api(`midias/${image.uuid}/publicar`, geral, 'POST', { alt: 'Imagem em nova versão' }), 409)
+})
+
+test('revogação de versão alcança o pôster fixado e a revogação global preserva chave de outro ativo', async () => {
+  const pool = mediaPool(payload)
+  const { rows: [coverVersion] } = await pool.query('SELECT versao_atual FROM midias WHERE id=$1', [cover.id])
+  const { rows: [videoUse] } = await pool.query(`
+    SELECT id FROM midias_uso_atual WHERE entidade='eventos' AND registro=$1 AND contexto='video'
+  `, [event.id])
+  const videoGrant = () => api(`midias/${video.uuid}/utilizacoes/${videoUse.id}/autorizar`, df, 'POST', { finalidade: 'site_institucional' })
+  await expect(await videoGrant(), 201)
+  await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'versao', midia: cover.uuid,
+    versao: coverVersion.versao_atual, motivo: 'Bloqueio da versão do pôster de teste' })
+  await expect(await videoGrant(), 409)
+  await run()
+  await expect(await api(`midias/${cover.uuid}/retirar-aprovacao`, geral, 'POST'), 200)
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [cover.id])
+  await workOnce(payload)
+  await expect(await api(`midias/${cover.uuid}/publicar`, df, 'POST', { alt: 'Pôster em nova versão' }), 200)
+  await expect(await videoGrant(), 403)
+
+  const first = await write('regionais', geral, { nome: 'Sede de teste A', tipo: 'regional', slug: 'pub-objeto-compartilhado-a' })
+  const second = await write('regionais', geral, { nome: 'Sede de teste B', tipo: 'regional', slug: 'pub-objeto-compartilhado-b' })
+  const sameBytes = await sharp({ create: { width: 30, height: 24, channels: 3, background: '#62dcb1' } }).png().toBuffer()
+  const a = await asset(geral, 'imagem', sameBytes, first.id)
+  const b = await asset(geral, 'imagem', sameBytes, second.id)
+  for (const [unit, image] of [[first,a],[second,b]] as const) {
+    await expect(await api(`midias/${image.uuid}/publicar`, geral, 'POST', { alt: 'Imagem de teste compartilhada' }), 200)
+    await write(`regionais/${unit.id}`, geral, { sobre: 'Página de teste', capaMidia: image.id }, true)
+  }
+  await enqueue(publication(selected('sedes', first), selected('sedes', second)))
+  await run()
+  const shared = (await load()).snapshot.sedes.filter(row => [first,second].some(unit => row.id === stableID('sedes', unit.id)))
+  assert.equal(shared.length, 2)
+  assert.equal(shared[0].capa!.arquivo, shared[1].capa!.arquivo)
+  const job = await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: a.uuid,
+    motivo: 'Bloqueio de um ativo com bytes iguais ao de outra sede' })
+  await run()
+  assert.equal((await json<{ efeitoPublico: string }>(await api(`publicacoes/${job.id}/revogacao-midia`, geral), 200)).efeitoPublico,
+    'pendente_contrato_v1')
+  await expect(await fetch(demo + '/' + shared[1].capa!.arquivo), 200)
+  await expect(await request(publication(selected('sedes', first)), geral), 409)
+  await enqueue(publication(selected('sedes', second)))
+  await run()
 })
 
 test('Consumidor independente mantém leitura durante queda administrativa e rejeita manifestos inválidos', async () => {

@@ -532,3 +532,54 @@ test('prontidão exige a definição integral da view de mídia e o EXECUTE rest
     await startup(source)
   }
 })
+
+test('migração 04C.05.02 preserva os vínculos e evidências legadas sem inventar autorizações', async () => {
+  const { runtime, migrator } = await fixture('upgrade_usos')
+  await applyLegacy(runtime, migrator, 13)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'usos-legados-')))
+  await query(run, `
+    INSERT INTO midias(id,uuid,arquivo,tipo,tamanho,operador,fase,alt) VALUES
+      (61,'c9d88ae8-5f89-4ca9-bd89-01400f105e82','legada.png','imagem',100,13,'pronta','Descrição legada');
+    INSERT INTO filantropia(id,titulo) VALUES (61,'Ação legada');
+    INSERT INTO filantropia_galeria(_order,_parent_id,id,midia_id,divulgacao_situacao,divulgacao_finalidade,divulgacao_evidencia)
+      VALUES(1,61,'item-legado',61,'autorizada','site_institucional','evidencia_historica');
+  `)
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, "SELECT midia_id FROM midias_utilizacoes WHERE entidade='filantropia' AND registro=61 AND item='item-legado'"), '61')
+  assert.equal(await query(run, "SELECT divulgacao_evidencia FROM filantropia_galeria WHERE id='item-legado'"), 'evidencia_historica')
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_autorizacoes'), '0')
+})
+
+test('prontidão protege o registro de utilização, as evidências e a mutação assinada', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'usos-protegidos-')))
+  const database = mediaPool(payload)
+  for (const statement of [
+    'UPDATE midias_utilizacoes SET revisao=1', 'DELETE FROM midias_revogacoes',
+    'SELECT public.poc_autorizar_uso_midia(\'[]\',\'invalida\')',
+    'SELECT public.poc_registrar_revogacao_midia(\'[]\',\'invalida\')',
+  ]) await assert.rejects(database.query(statement), { code: '42501' }, statement)
+  await query(run, 'ALTER TABLE public.eventos_galeria DISABLE TRIGGER midias_sincronizar_uso')
+  try {
+    await assert.rejects(startup(source), /estruturas e migrações exigidas/)
+  } finally {
+    await query(run, 'ALTER TABLE public.eventos_galeria ENABLE TRIGGER midias_sincronizar_uso')
+  }
+  await query(run, 'CREATE POLICY fixture_vazamento ON midias_revogacoes_evidencias USING (true)')
+  try {
+    await assert.rejects(startup(source), /estruturas e migrações exigidas/)
+  } finally {
+    await query(run, 'DROP POLICY fixture_vazamento ON midias_revogacoes_evidencias')
+  }
+  const publicSession = await database.connect()
+  try {
+    await publicSession.query('BEGIN')
+    await publicSession.query('SET LOCAL row_security=off')
+    await assert.rejects(publicSession.query('SELECT evidencia FROM midias_autorizacoes'), { code: '42501' })
+  } finally {
+    await publicSession.query('ROLLBACK')
+    publicSession.release()
+  }
+  await assert.rejects(database.query("SELECT public.poc_exportar_autorizacoes_midia('[]','invalida')"), { code: '42501' })
+  await startup(source)
+})

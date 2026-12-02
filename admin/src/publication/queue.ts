@@ -2,11 +2,15 @@ import { sql, type PostgresAdapter } from '@payloadcms/db-postgres'
 import { randomUUID } from 'node:crypto'
 import { APIError, type CollectionConfig, type PayloadRequest, type Where } from 'payload'
 import { actor, deny, relationID } from '../access/policies.ts'
+import { registerMediaRevocation, revocationInput } from '../media/uses.ts'
 import { mediaPool } from '../media/model.ts'
 import { publicationRefusal, type PublicationRequest } from './authorization.ts'
 import { hash, hashPattern, idPattern, isSection, mediaPattern, plain } from './contract.ts'
 import { capture, type Intent, type Selection } from './projection.ts'
-import { publicationEnvironment } from './store.ts'
+import { publicationEnvironment, ReleaseStore } from './store.ts'
+import { readRevocations } from './journal.ts'
+import { verifyEvidence } from './evidence.ts'
+import { RecoveryStorage } from '../security/recovery-storage.ts'
 import { auditContext, checkUnit } from '../security/controls.ts'
 
 const enqueue = Symbol('publicação autorizada')
@@ -42,6 +46,7 @@ export const publicacoes: CollectionConfig = {
   ],
   endpoints: [
     { method: 'post', path: '/solicitar', handler: requestPublication },
+    { method: 'get', path: '/:id/revogacao-midia', handler: revocationStatus },
     { method: 'post', path: '/:id/repetir', handler: retry },
   ],
 }
@@ -99,9 +104,10 @@ async function requestPublication(req: PayloadRequest) {
   const ambiente = publicationEnvironment()
   if (input.ambiente !== ambiente) deny('O destino deve ser o ambiente desta instância.')
   const acao = input.acao
-  if (!['publicar', 'restaurar', 'revogar'].includes(String(acao))) throw new APIError('Ação inválida.', 400)
+  if (!['publicar', 'restaurar', 'revogar', 'revogar_midia'].includes(String(acao))) throw new APIError('Ação inválida.', 400)
   const parameter = acao === 'publicar' ? 'registros' : acao === 'restaurar' ? 'release' : 'alvo'
-  if (Object.keys(input).some(field => !['acao', 'ambiente', parameter].includes(field))) {
+  const parameters = acao === 'revogar_midia' ? ['alcance','midia','versao','uso','motivo','evidencia'] : [parameter]
+  if (Object.keys(input).some(field => !['acao', 'ambiente', ...parameters].includes(field))) {
     throw new APIError('Parâmetro de publicação não permitido.', 400)
   }
   if (acao !== 'publicar' && user.perfil !== 'geral') deny()
@@ -111,7 +117,8 @@ async function requestPublication(req: PayloadRequest) {
   const alvo = typeof input.alvo === 'string' ? input.alvo : ''
   if (acao === 'restaurar' && !idPattern.test(release)) throw new APIError('Release inválida.', 400)
   if (acao === 'revogar' && !hashPattern.test(alvo) && !mediaPattern.test(alvo)) throw new APIError('Alvo inválido.', 400)
-  const assinatura = hash(JSON.stringify([acao, ambiente, chosen, release, alvo]))
+  const revocation = acao === 'revogar_midia' ? revocationInput(input) : undefined
+  const assinatura = hash(JSON.stringify(revocation ? [acao, ambiente, revocation] : [acao, ambiente, chosen, release, alvo]))
   const chave = hash(`${ambiente}:${user.id}:${key}`)
   const lookup = async () => {
     const { docs: [job] } = await req.payload.find({
@@ -126,28 +133,40 @@ async function requestPublication(req: PayloadRequest) {
   const existing = await lookup()
   if (existing) return answer(existing)
 
-  const transaction = await req.payload.db.beginTransaction({ isolationLevel: 'repeatable read' })
+  const transaction = await req.payload.db.beginTransaction({ isolationLevel: 'read committed' })
   if (transaction == null) throw new APIError('Transação indisponível.', 503)
   req.transactionID = transaction
   try {
+    const db = req.payload.db as typeof req.payload.db & Pick<PostgresAdapter, 'sessions'>
+    const session = db.sessions[String(transaction)]
+    if (!session) throw new APIError('Sessão de publicação indisponível.', 503)
+    await session.db.execute(sql`SELECT pg_advisory_xact_lock(502021)`)
+    const jobRelease = randomUUID()
     let pedido: Intent
-    if (acao === 'publicar') {
+    if (revocation) {
+      const blocked = await registerMediaRevocation(req, jobRelease, revocation)
+      if (blocked !== jobRelease) {
+        const { rows: [prior] } = await session.db.execute(sql`
+          SELECT id,release,estado FROM publicacoes WHERE release=${blocked} AND ambiente=${ambiente}
+        `)
+        await req.payload.db.commitTransaction(transaction)
+        return prior ? answer(prior as { id: number; release: string; estado: string })
+          : Response.json({ revogacao: blocked, estado: 'bloqueada' }, { status: 202 })
+      }
+      pedido = { acao: 'revogar_midia' }
+    } else if (acao === 'publicar') {
       const registros = []
       for (const item of chosen) registros.push(await capture(req, item))
       pedido = { acao, registros }
     } else {
       pedido = acao === 'restaurar' ? { acao, release } : { acao: 'revogar', alvo }
     }
-    const db = req.payload.db as typeof req.payload.db & Pick<PostgresAdapter, 'sessions'>
-    const session = db.sessions[String(transaction)]
-    if (!session) throw new APIError('Sessão de publicação indisponível.', 503)
-    await session.db.execute(sql`SELECT pg_advisory_xact_lock(502021)`)
     await req.payload.create({
       collection: 'publicacoes', req, overrideAccess: false, context: { publication: enqueue },
       data: {
         pedido, chave, assinatura, ambiente, operador: Number(user.id),
         escopo: user.perfil === 'regional' ? relationID(user.regional) : undefined,
-        estado: 'pendente', release: randomUUID(),
+        estado: 'pendente', release: jobRelease,
       },
     })
     await req.payload.db.commitTransaction(transaction)
@@ -163,6 +182,36 @@ async function requestPublication(req: PayloadRequest) {
   const committed = await lookup()
   if (!committed) throw new APIError('Gravação da intenção não confirmada.', 503)
   return answer(committed)
+}
+
+async function revocationStatus(req: PayloadRequest) {
+  if (actor(req)?.perfil !== 'geral') deny()
+  await checkUnit(req)
+  const id = relationID(req.routeParams?.id)
+  if (!id) throw new APIError('Revogação indisponível.', 404)
+  const ambiente = publicationEnvironment()
+  const { rows: [job] } = await mediaPool(req.payload).query(
+    `SELECT release,estado,erro FROM publicacoes
+     WHERE id=$1 AND ambiente=$2 AND pedido->>'acao'='revogar_midia'`, [id, ambiente],
+  )
+  if (!job) throw new APIError('Revogação indisponível.', 404)
+  const result = { bloqueioRegistrado: true, estado: job.estado, erro: job.erro, efeitoPublico: 'pendente' }
+  if (job.estado === 'publicado') {
+    const vault = new RecoveryStorage(ambiente)
+    try {
+      const pointer = await new ReleaseStore(ambiente).pointer()
+      if (!pointer) throw new Error('Manifesto de revogação ausente.')
+      const journal = await readRevocations(vault, pointer.value)
+      await verifyEvidence(vault, pointer.value, journal)
+      const entry = [...journal.values()].find(event => event.operacao === job.release && event.versao === 2)
+      if (entry?.versao !== 2) throw new Error('Revogação de mídia sem recibo.')
+      result.efeitoPublico = entry.alvos.length === 0 ? 'pendente_contrato_v1'
+        : entry.alvos.length < entry.escopo.chaves.length ? 'parcial_v1' : 'bloqueio_gateway_v1'
+    } finally {
+      vault.close()
+    }
+  }
+  return Response.json(result, { headers: { 'Cache-Control': 'no-store' } })
 }
 
 async function retry(req: PayloadRequest) {

@@ -12,6 +12,7 @@ import { readRelease, readSnapshot } from '../publication/releases.ts'
 import { recoveryRevocations } from '../publication/journal.ts'
 import { initializeEvidence } from '../publication/evidence.ts'
 import { destinations, manifestKey, publicationEnvironment, ReleaseStore } from '../publication/store.ts'
+import { securityProof } from './database-proof.ts'
 import { assertOperational, type DatabaseClient } from './database.ts'
 import { postgres, query, samePostgresMajor } from './recovery-db.ts'
 import { maximumObject, readObject, RecoveryStorage } from './recovery-storage.ts'
@@ -21,13 +22,15 @@ type Area = 'privado' | 'releases' | 'media'
 type Entry = {
   area: Area; key: string; sha256: string; size: number; type: string; etag: string | null; version: string | null
 }
+type Checksum = { sha256: string; size: number }
 type Catalog = {
   format: 1; schema: typeof schema; id: string; environment: Environment; createdAt: string; postgres: number
-  database: string; dump: { sha256: string; size: number }; objects: Entry[]
+  database: string; dump: Checksum; autorizacoes?: Checksum; objects: Entry[]
 }
 const privateKey = /^privado\/(?:originais\/[0-9a-f-]{36}|derivados\/[0-9a-f-]{36}\/\d+\/(?:otimizado|miniatura|poster))$/
 const releaseKey = /^releases\/[0-9a-f-]{36}\/(?:diretoria|sedes|membros|agenda|eventos|manifest)\.json$/
 const archiveKey = (id: string) => `sets/${id}/database`
+const authorizationsKey = (id: string) => `sets/${id}/autorizacoes-midias`
 const catalogKey = (id: string) => `sets/${id}/catalog`
 const blobKey = (digest: string) => `blobs/${digest}`
 
@@ -90,16 +93,24 @@ export async function backup(payload: Payload) {
     // A leitura do pg_dump é compatível com SHARE. Escritores e novos workers aguardam.
     await client.query('SELECT public.poc_lock_backup()')
     const { rows: [busy] } = await client.query(`SELECT
-      EXISTS (SELECT 1 FROM publicacoes WHERE estado = 'processando' OR etag_em_ativacao IS NOT NULL) OR
+      EXISTS (SELECT 1 FROM publicacoes WHERE estado = 'processando' OR etag_em_ativacao IS NOT NULL OR
+        (pedido->>'acao'='revogar_midia' AND estado<>'publicado')) OR
       EXISTS (SELECT 1 FROM poc_security_intents WHERE estado = 'pendente') OR
       EXISTS (SELECT 1 FROM midias WHERE fase IN ('recebendo', 'processando')) AS pending
     `)
     if (busy.pending) throw new Error('Reconcilie os trabalhos em andamento antes do backup.')
     const pointer = await releaseStore.pointer()
     const createdAt = new Date().toISOString()
+    const { rows: [{ xid }] } = await client.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
+    const { rows: [sealed] } = await client.query<{ historico: object | null }>(
+      'SELECT public.poc_exportar_autorizacoes_midia($1,$2) AS historico', securityProof(['backup_midia', xid]),
+    )
+    if (!sealed?.historico) throw new Error('Exportação protegida de autorizações indisponível.')
+    const authorizationData = jsonBytes(sealed.historico)
     const dumpStart = performance.now()
     await run('pg_dump', ['-w', '--format=custom', '--compress=6', '--no-owner', '--no-acl',
-      '--exclude-schema=ospapas_private', '--exclude-table-data=public.users_sessions', '--exclude-table-data=public.poc_recovery_guard', '--file', archive])
+      '--exclude-schema=ospapas_private', '--exclude-table-data=public.users_sessions', '--exclude-table-data=public.poc_recovery_guard',
+      '--exclude-table-data=public.midias_autorizacoes', '--exclude-table-data=public.midias_revogacoes_evidencias', '--file', archive])
     const dumpMs = Math.round(performance.now() - dumpStart)
     if ((await stat(archive)).size > maximumObject) throw new Error('Arquivo do banco excede o limite do ensaio.')
     const bytes = await readFile(archive)
@@ -145,12 +156,15 @@ export async function backup(payload: Payload) {
     if ((await releaseStore.pointer())?.etag !== pointer?.etag) throw new Error('O manifesto mudou durante a captura.')
     const catalog: Catalog = {
       format: 1, schema, id, environment, postgres: version, database: database.pathname,
-      createdAt, dump: { size: bytes.length, sha256: hash(bytes) }, objects,
+      createdAt, dump: { size: bytes.length, sha256: hash(bytes) },
+      autorizacoes: { size: authorizationData.length, sha256: hash(authorizationData) }, objects,
     }
     await recovery.put(archiveKey(id), bytes)
+    await recovery.put(authorizationsKey(id), authorizationData)
     await client.query('COMMIT')
     const verifyStart = performance.now()
     await verifyContent(recovery, catalog)
+    verified(await recovery.get(authorizationsKey(id)), catalog.autorizacoes!)
     const verifyMs = Math.round(performance.now() - verifyStart)
     const inventory = jsonBytes(catalog)
     await recovery.put(catalogKey(id), inventory)
@@ -222,6 +236,19 @@ export async function restore(payload: Payload, id: string, target: string, envi
       INSERT INTO poc_recovery_guard VALUES (1, true);
       UPDATE publicacoes SET estado = 'quarentena', expira = NULL WHERE estado IN ('pendente', 'processando', 'falhou');
       COMMIT`)
+    const useHistory = await query(run, "SELECT to_regclass('public.midias_autorizacoes') IS NOT NULL") === 't'
+    if (useHistory) {
+      if (!catalog.autorizacoes) throw new Error('Backup sem o histórico protegido de autorizações.')
+      const data = verified(await recovery.get(authorizationsKey(id)), catalog.autorizacoes).toString('base64')
+      const script = join(dir, 'autorizacoes.sql')
+      await writeFile(script, `BEGIN;
+        INSERT INTO public.midias_autorizacoes SELECT * FROM jsonb_populate_recordset(NULL::public.midias_autorizacoes,
+          convert_from(decode('${data}','base64'),'UTF8')::jsonb->'autorizacoes');
+        INSERT INTO public.midias_revogacoes_evidencias SELECT * FROM jsonb_populate_recordset(NULL::public.midias_revogacoes_evidencias,
+          convert_from(decode('${data}','base64'),'UTF8')::jsonb->'evidencias');
+        COMMIT`, { flag: 'wx', mode: 0o600 })
+      await run('psql', ['-X', '-qw', '-v', 'ON_ERROR_STOP=1', '-f', script])
+    }
     const versioned = await query(run, "SELECT to_regclass('public.midias_versoes') IS NOT NULL") === 't'
     const refs: { key: string; digest: string | null; size: number | null }[] = JSON.parse(await query(run,
       `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned)}) refs`))
@@ -243,6 +270,34 @@ export async function restore(payload: Payload, id: string, target: string, envi
     const current = await store.pointer()
     if (!current) throw new Error('Sem manifesto atual para verificar o diário de revogações.')
     const revocations = await recoveryRevocations(recovery, archived, current.value)
+    const { rows: [{ pending }] } = await mediaPool(payload).query<{ pending: boolean }>(`
+      SELECT EXISTS (SELECT FROM midias_revogacoes WHERE NOT (id=ANY($1::uuid[])))
+        OR EXISTS (SELECT FROM poc_security_intents WHERE estado='pendente') AS pending
+    `, [revocations.media.map(row => row.id)])
+    if (pending) throw new Error('Revogação sem desfecho independente. Mantenha o destino em quarentena.')
+    if (revocations.media.length) {
+      const data = Buffer.from(JSON.stringify(revocations.media)).toString('base64')
+      const script = join(dir, 'revogacoes.sql')
+      await writeFile(script, `BEGIN;
+        CREATE TABLE IF NOT EXISTS public.poc_recovery_midias_revogacoes(id uuid PRIMARY KEY,escopo jsonb NOT NULL);
+        INSERT INTO public.poc_recovery_midias_revogacoes
+          SELECT * FROM jsonb_to_recordset(convert_from(decode('${data}','base64'),'UTF8')::jsonb) AS r(id uuid,escopo jsonb);
+        DO $recovery$
+        BEGIN
+          IF to_regclass('public.midias_revogacoes') IS NOT NULL THEN
+            IF EXISTS (SELECT FROM public.midias_revogacoes r LEFT JOIN public.poc_recovery_midias_revogacoes e USING(id)
+                WHERE r.escopo IS DISTINCT FROM (e.escopo-'referenciaEvidencia')) THEN
+              RAISE EXCEPTION 'Revogação restaurada diverge do diário.';
+            END IF;
+            INSERT INTO public.midias_revogacoes SELECT id,escopo-'referenciaEvidencia'
+              FROM public.poc_recovery_midias_revogacoes ON CONFLICT DO NOTHING;
+            INSERT INTO public.midias_revogacoes_evidencias SELECT id,escopo->>'referenciaEvidencia'
+              FROM public.poc_recovery_midias_revogacoes WHERE escopo ? 'referenciaEvidencia' ON CONFLICT DO NOTHING;
+          END IF;
+        END $recovery$;
+        COMMIT`, { flag: 'wx', mode: 0o600 })
+      await run('psql', ['-X', '-qw', '-v', 'ON_ERROR_STOP=1', '-f', script])
+    }
     await query(run, `CREATE TABLE poc_recovery_revocations (
         alvo text PRIMARY KEY, fonte text NOT NULL
       );

@@ -7,6 +7,8 @@ type Proof =
   | ['witness', string, string]
   | ['arm', string, string, string, number, string]
   | ['finish', string, 'concluida' | 'abortada']
+  | ['diario_midia' | 'backup_midia', string]
+  | ['autorizar_midia' | 'revogar_midia', string, number, ...unknown[]]
 
 export function coordinationKey() {
   const value = process.env.DB_COORDINATION_KEY

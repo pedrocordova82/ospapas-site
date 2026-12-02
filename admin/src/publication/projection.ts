@@ -7,6 +7,7 @@ import { sql } from '@payloadcms/db-postgres'
 import { session } from '../security/database.ts'
 import { eligiblePoster } from '../media/approval.ts'
 import { activitiesRequireNewContract, activityPublicationIssue } from '../domain/activities.ts'
+import { grantUse } from '../media/uses.ts'
 import type { Rows, Section } from './contract.ts'
 
 export type Selection = { colecao: Section; id: number }
@@ -19,11 +20,13 @@ export type PendingRow = {
   altCapa?: string
   video?: number
   unidade?: number
+  autorizacaoCapa?: string
 }
 export type Intent =
   | { acao: 'publicar'; registros: PendingRow[] }
   | { acao: 'restaurar'; release: string }
   | { acao: 'revogar'; alvo: string }
+  | { acao: 'revogar_midia' }
 
 export function stableID(section: Section, id: number) {
   const key = process.env.POC_PUBLIC_ID_SECRET ?? process.env.PAYLOAD_SECRET
@@ -85,12 +88,18 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
     instagram: text('instagram'), endereco: text('endereco'),
     localizacao: cleanURL(text('localizacao')), ordem: Number(doc.ordem ?? 0),
   }
+  let autorizacaoCapa: string | undefined
   if (capa) {
     const media = await req.payload.findByID({
       collection: 'midias', id: capa, depth: 0, overrideAccess: false, req, disableErrors: true,
     })
     const { rows: [confirmed] } = await trx.execute(sql`SELECT id FROM midias_vigentes WHERE midia_id=${capa}`)
     if (!confirmed || !eligiblePoster(media, unidade, true)) throw new APIError('A capa deve estar aprovada e pertencer ao mesmo âmbito.', 409)
+    const { rows: [use] } = await trx.execute(sql`
+      SELECT id FROM midias_uso_atual WHERE entidade='regionais' AND registro=${id} AND contexto='capa' AND midia_id=${capa}
+    `)
+    if (!use) throw new APIError('A capa exige uma utilização compatível.', 409)
+    autorizacaoCapa = await grantUse(req, String(use.id), 'site_institucional', undefined, true)
   }
-  return { colecao, id: publicId, sourceId: id, dado, capa, altCapa, unidade }
+  return { colecao, id: publicId, sourceId: id, dado, capa, altCapa, unidade, autorizacaoCapa }
 }

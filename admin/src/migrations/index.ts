@@ -12,6 +12,7 @@ import * as atividades from './20261201_130216_atividades.ts'
 import * as auditoriaAtividades from './20261202_130217_auditoria_atividades.ts'
 import * as versoesMidias from './20261202_130218_versoes_midias.ts'
 import * as protecaoConfirmacaoMidias from './20261202_130219_protecao_confirmacao_midias.ts'
+import * as autorizacoesMidias from './20261202_130220_autorizacoes_midias.ts'
 import { migrationNames } from './manifest.ts'
 
 export const migrations = [
@@ -28,4 +29,5 @@ export const migrations = [
   { name: migrationNames[10], ...auditoriaAtividades },
   { name: migrationNames[11], ...versoesMidias },
   { name: migrationNames[12], ...protecaoConfirmacaoMidias },
+  { name: migrationNames[13], ...autorizacoesMidias },
 ]
