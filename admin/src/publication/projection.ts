@@ -1,7 +1,7 @@
 import { createHmac } from 'node:crypto'
 import { APIError, type PayloadRequest } from 'payload'
 import { actor, deny, relationID } from '../access/policies.ts'
-import { unitPublicationIssue } from '../access/organization.ts'
+import { unitMediaIssue, unitPublicationIssue } from '../access/organization.ts'
 import { peopleRequireNewContract, personPublicationIssue } from '../access/people.ts'
 import { sql } from '@payloadcms/db-postgres'
 import { session } from '../security/database.ts'
@@ -26,7 +26,7 @@ export type Intent =
   | { acao: 'publicar'; registros: PendingRow[] }
   | { acao: 'restaurar'; release: string }
   | { acao: 'revogar'; alvo: string }
-  | { acao: 'revogar_midia' }
+  | { acao: 'revogar_midia'; operacao?: string }
 
 export function stableID(section: Section, id: number) {
   const key = process.env.POC_PUBLIC_ID_SECRET ?? process.env.PAYLOAD_SECRET
@@ -90,6 +90,8 @@ export async function capture(req: PayloadRequest, selection: Selection): Promis
   }
   let autorizacaoCapa: string | undefined
   if (capa) {
+    const issue = await unitMediaIssue(req, id, capa)
+    if (issue) throw new APIError(issue, 409)
     const media = await req.payload.findByID({
       collection: 'midias', id: capa, depth: 0, overrideAccess: false, req, disableErrors: true,
     })

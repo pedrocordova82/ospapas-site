@@ -96,3 +96,25 @@ export async function registerMediaRevocation(req: PayloadRequest, id: string, i
   if (result?.registrada !== true) throw new APIError('Alvo incompatível ou revogação pendente.', 409)
   return id
 }
+
+export async function mediaUseIssue(req: PayloadRequest, ref: {
+  entidade: string; registro: unknown; contexto: string; midia: number; item?: unknown; poster?: number
+}, requireGrant = false) {
+  const transaction = await session(req)
+  if (!transaction) throw new APIError('Validação exige transação.', 409)
+  const { rows: [state] } = await transaction.execute(sql`
+    SELECT public.poc_uso_midia_impedido(u.id,m.uuid::uuid,m.versao_atual,p.uuid::uuid,
+      CASE WHEN ${ref.poster ?? null}::integer IS NULL THEN v.poster_versao_id ELSE p.versao_atual END,
+      ${ref.entidade},${relationID(ref.registro) ?? null},${ref.contexto},coalesce(u.vinculada_em,clock_timestamp())) AS impedida,
+      a.estado
+    FROM midias m LEFT JOIN midias_versoes v ON v.id=m.versao_atual
+    LEFT JOIN midias p ON p.id=coalesce(${ref.poster ?? null}::integer,v.poster_midia_id,m.posterior::integer)
+    LEFT JOIN midias_utilizacoes u ON u.entidade=${ref.entidade}
+      AND u.registro=${relationID(ref.registro) ?? null} AND u.contexto=${ref.contexto}
+      AND u.item=${typeof ref.item === 'string' ? ref.item : ''}
+    LEFT JOIN LATERAL public.poc_estado_uso_midia(u.id,'site_institucional') a ON u.ativa AND u.midia_id=m.id
+    WHERE m.id=${ref.midia}
+  `)
+  if (state?.impedida || state?.estado === 'revogada') return 'A mídia ou a utilização está sob revogação de segurança.'
+  if (requireGrant && state?.estado !== 'vigente') return 'Confirme a autorização durável de divulgação desta utilização.'
+}

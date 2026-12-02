@@ -3,7 +3,7 @@ import { sql } from '@payloadcms/db-postgres'
 import { APIError, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type Endpoint, type Field, type PayloadRequest } from 'payload'
 import { actor, deny, geral, rejectNested, relationID } from '../access/policies.ts'
 import { approvedPhoto, eligiblePoster, isApprovedVideo } from '../media/approval.ts'
-import { grantUse } from '../media/uses.ts'
+import { grantUse, mediaUseIssue } from '../media/uses.ts'
 import { session } from '../security/database.ts'
 import { checkUnit } from '../security/controls.ts'
 import { periodo, temporalField } from './temporal.ts'
@@ -126,20 +126,22 @@ export async function activityPublicationIssue(req: PayloadRequest, domain: Doma
       return 'Confirme os valores dos indicadores antes da divulgação.'
     }
   }
-  if (relationID(doc.capaMidia)) await inspectMedia(req, { midia: doc.capaMidia, altNoUso: doc.altNoUso }, regional, true, true)
-  if (relationID(doc.videoMidia)) await inspectMedia(req, { midia: doc.videoMidia }, regional, true)
+  for (const [contexto, media] of [['capa', doc.capaMidia], ['video', doc.videoMidia]] as const) {
+    const midia = relationID(media)
+    if (!midia) continue
+    const issue = await mediaUseIssue(req, { entidade: domain, registro: doc.id, contexto, midia })
+    if (issue) return issue
+    await inspectMedia(req, { midia, altNoUso: doc.altNoUso }, regional, true, contexto === 'capa')
+  }
   for (const row of entries(doc.galeria)) {
+    const midia = relationID(row.midia)
+    if (midia) {
+      const issue = await mediaUseIssue(req, { entidade: domain, registro: doc.id, contexto: 'galeria', midia,
+        item: row.id, poster: relationID(row.poster) }, domain === 'filantropia')
+      if (issue) return issue
+    }
     const version = await inspectMedia(req, row, regional, true)
     const grant = group(row.divulgacao)
-    if (domain === 'filantropia') {
-      const trx = await session(req)
-      if (!trx) throw new APIError('Validação exige transação.', 409)
-      const { rows: [duration] } = await trx.execute(sql`
-        SELECT a.estado FROM midias_uso_atual u,LATERAL public.poc_estado_uso_midia(u.id,'site_institucional') a
-        WHERE u.entidade='filantropia' AND u.registro=${doc.id} AND u.item=${row.id}
-      `)
-      if (duration?.estado !== 'vigente') return 'Confirme a autorização durável de divulgação desta utilização.'
-    }
     if (domain === 'filantropia' && (grant.situacao !== 'autorizada' || grant.finalidade !== 'site_institucional' ||
         !present(grant.evidencia) || !relationID(grant.verificador) || !grant.verificadoEm ||
         grant.assinatura !== hash([doc.id, regional, grant.finalidade, version]))) {

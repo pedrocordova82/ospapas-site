@@ -11,6 +11,9 @@ import { publicationEnvironment, ReleaseStore } from './store.ts'
 import { readRevocations } from './journal.ts'
 import { verifyEvidence } from './evidence.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'
+import { assertOperational } from '../security/database.ts'
+import { securityProof } from '../security/database-proof.ts'
+import { securitySuspended } from '../security/coordination.ts'
 import { auditContext, checkUnit } from '../security/controls.ts'
 
 const enqueue = Symbol('publicação autorizada')
@@ -191,11 +194,16 @@ async function revocationStatus(req: PayloadRequest) {
   if (!id) throw new APIError('Revogação indisponível.', 404)
   const ambiente = publicationEnvironment()
   const { rows: [job] } = await mediaPool(req.payload).query(
-    `SELECT release,estado,erro FROM publicacoes
-     WHERE id=$1 AND ambiente=$2 AND pedido->>'acao'='revogar_midia'`, [id, ambiente],
+    `SELECT j.id AS execucao,j.release,j.estado,j.erro FROM publicacoes initial
+     JOIN publicacoes j ON j.ambiente=initial.ambiente AND j.pedido->>'acao'='revogar_midia'
+       AND coalesce(j.pedido->>'operacao',j.release)=coalesce(initial.pedido->>'operacao',initial.release)
+     WHERE initial.id=$1 AND initial.ambiente=$2 AND initial.pedido->>'acao'='revogar_midia'
+     ORDER BY j.id DESC LIMIT 1`, [id, ambiente],
   )
   if (!job) throw new APIError('Revogação indisponível.', 404)
-  const result = { bloqueioRegistrado: true, estado: job.estado, erro: job.erro, efeitoPublico: 'pendente' }
+  const result = { bloqueioRegistrado: true, segurancaPendente: job.estado !== 'publicado', execucao: job.execucao,
+    estado: job.estado, erro: job.erro, efeitoPublico: 'pendente', referenciasRetiradas: 0,
+    releasesRetidasRetiradas: 0, chavesBloqueadas: 0, origemInconclusiva: false, urlDiretaVerificada: false }
   if (job.estado === 'publicado') {
     const vault = new RecoveryStorage(ambiente)
     try {
@@ -203,10 +211,19 @@ async function revocationStatus(req: PayloadRequest) {
       if (!pointer) throw new Error('Manifesto de revogação ausente.')
       const journal = await readRevocations(vault, pointer.value)
       await verifyEvidence(vault, pointer.value, journal)
-      const entry = [...journal.values()].find(event => event.operacao === job.release && event.versao === 2)
-      if (entry?.versao !== 2) throw new Error('Revogação de mídia sem recibo.')
-      result.efeitoPublico = entry.alvos.length === 0 ? 'pendente_contrato_v1'
-        : entry.alvos.length < entry.escopo.chaves.length ? 'parcial_v1' : 'bloqueio_gateway_v1'
+      const entry = [...journal.values()].find(event => event.operacao === job.release)
+      if (!entry || entry.versao === 1) throw new Error('Revogação de mídia sem recibo.')
+      result.chavesBloqueadas = entry.alvos.length
+      const effects = entry.versao === 3 ? entry.efeitos : undefined
+      result.referenciasRetiradas = effects?.referencias ?? 0
+      result.releasesRetidasRetiradas = effects?.retidas ?? 0
+      result.origemInconclusiva = effects?.inconclusiva ?? false
+      const pending = effects ? effects.pendentes.length > 0 : entry.alvos.length < entry.escopo.chaves.length
+      const applied = result.referenciasRetiradas || result.releasesRetidasRetiradas || result.chavesBloqueadas
+      result.efeitoPublico = result.origemInconclusiva ? (applied ? 'parcial_v1' : 'pendente_origem_v1')
+        : pending ? (applied ? 'parcial_v1' : 'pendente_contrato_v1')
+        : result.chavesBloqueadas ? 'bloqueio_gateway_v1'
+        : applied ? 'retirada_contextual_v1' : 'pendente_contrato_v1'
     } finally {
       vault.close()
     }
@@ -225,13 +242,32 @@ async function retry(req: PayloadRequest) {
   const client = await mediaPool(req.payload).connect()
   try {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
-    const { rows: [job] } = await client.query<PublicationRequest>(`
-      SELECT operador, pedido FROM publicacoes
-      WHERE id = $1 AND ambiente = $2 AND estado = 'falhou' AND tentativas < 8
-      FOR UPDATE
-    `, [id, publicationEnvironment()])
+    const ambiente = publicationEnvironment()
+    await assertOperational(client)
+    if (await securitySuspended(client, ambiente)) throw new APIError('Mudança de segurança pendente de reconciliação.', 503)
+    const { rows: [job] } = await client.query<PublicationRequest & { estado: string; tentativas: string }>(`
+      SELECT id,release,ambiente,operador,pedido,estado,tentativas FROM publicacoes
+      WHERE id=$1 AND ambiente=$2
+    `, [id, ambiente])
     if (!job) throw new APIError('Pedido indisponível para repetição.', 409)
-    if (await publicationRefusal(client, job, { lock: true, requester })) deny()
+    if (job.pedido.acao === 'revogar_midia') {
+      if (actor(req)?.perfil !== 'geral') deny()
+      const { rows: [tx] } = await client.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
+      const { rows: [resumed] } = await client.query<{ id: number | null }>(
+        'SELECT public.poc_retomar_revogacao_midia($1,$2) AS id',
+        securityProof(['retomar_midia', tx.xid, requester, id, ambiente, randomUUID()]),
+      )
+      if (!resumed?.id) throw new APIError('Revogação indisponível para retomada.', 409)
+      const { rows: [next] } = await client.query('SELECT id,release,estado FROM publicacoes WHERE id=$1', [resumed.id])
+      await client.query('COMMIT')
+      return Response.json(next, { status: 202 })
+    }
+    const { rows: [locked] } = await client.query<PublicationRequest>(`
+      SELECT id,release,ambiente,operador,pedido FROM publicacoes WHERE id=$1 AND ambiente=$2
+        AND estado='falhou' AND tentativas<8 FOR UPDATE
+    `, [id, ambiente])
+    if (!locked) throw new APIError('Pedido indisponível para repetição.', 409)
+    if (await publicationRefusal(client, locked, { lock: true, requester })) deny()
     await auditContext(client, req)
     await client.query("UPDATE publicacoes SET estado = 'pendente', erro = null, expira = null WHERE id = $1", [id])
     await client.query('COMMIT')

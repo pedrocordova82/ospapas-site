@@ -6,7 +6,7 @@ import type { Intent } from './projection.ts'
 
 type Client = Pick<ReturnType<typeof mediaPool>, 'query'>
 type Account = { id: number; perfil: string; ativo: boolean; regional_id: number | null }
-export type PublicationRequest = { operador: number | string; pedido: Intent }
+export type PublicationRequest = { id: number; release: string; ambiente: string; operador: number | string; pedido: Intent }
 
 const tables: Record<Section, string> = {
   sedes: 'regionais', membros: 'membros', agenda: 'agenda', eventos: 'eventos', diretoria: 'diretoria',
@@ -19,12 +19,27 @@ function activeAdministrator(account: Account | undefined): account is Account {
 
 export async function publicationRefusal(
   client: Client,
-  { operador, pedido }: PublicationRequest,
+  { id, release, ambiente, operador, pedido }: PublicationRequest,
   { lock = false, requester }: { lock?: boolean; requester?: number } = {},
 ) {
   const operatorID = relationID(operador)
   if (!operatorID) return 'autorizacao_revogada'
   const share = lock ? 'FOR SHARE' : ''
+  if (pedido.acao === 'revogar_midia') {
+    const { rows: [registered] } = await client.query<{ responsavel: number | null }>(`
+      SELECT t.responsavel FROM midias_revogacoes r LEFT JOIN midias_retomadas t
+        ON t.operacao=r.id AND t.execucao=$2 AND t.ambiente=$3
+      WHERE r.id=$1 AND (r.escopo->>'operador')::integer=$4
+    `, [pedido.operacao ?? release, id, ambiente, operatorID])
+    if (!registered || (pedido.operacao && !registered.responsavel)) return 'autorizacao_revogada'
+    const effective = registered.responsavel ?? operatorID
+    const { rows: generals } = await client.query<Account>(`
+      SELECT id FROM users WHERE id=ANY($1::integer[]) AND ativo AND perfil='geral' ORDER BY id ${share}
+    `, [[effective, requester ?? effective]])
+    if (!generals.some(account => account.id === effective) ||
+        !generals.some(account => account.id === (requester ?? effective))) return 'autorizacao_revogada'
+    return
+  }
   const { rows: accounts } = await client.query<Account>(`
     SELECT id, perfil, ativo, regional_id FROM users WHERE id = ANY($1::integer[]) ORDER BY id ${share}
   `, [[operatorID, requester ?? operatorID]])
@@ -37,7 +52,7 @@ export async function publicationRefusal(
     if (unit?.ativo !== true) return 'autorizacao_revogada'
   }
 
-  if (pedido.acao === 'restaurar' || pedido.acao === 'revogar' || pedido.acao === 'revogar_midia') {
+  if (pedido.acao === 'restaurar' || pedido.acao === 'revogar') {
     if (operator.perfil !== 'geral' || caller.perfil !== 'geral') return 'autorizacao_revogada'
     return
   }

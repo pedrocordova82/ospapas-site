@@ -12,6 +12,7 @@ import { readRelease, readSnapshot } from '../publication/releases.ts'
 import { recoveryRevocations } from '../publication/journal.ts'
 import { initializeEvidence } from '../publication/evidence.ts'
 import { destinations, manifestKey, publicationEnvironment, ReleaseStore } from '../publication/store.ts'
+import { mediaRevocationsPending } from './coordination.ts'
 import { securityProof } from './database-proof.ts'
 import { assertOperational, type DatabaseClient } from './database.ts'
 import { postgres, query, samePostgresMajor } from './recovery-db.ts'
@@ -93,12 +94,11 @@ export async function backup(payload: Payload) {
     // A leitura do pg_dump é compatível com SHARE. Escritores e novos workers aguardam.
     await client.query('SELECT public.poc_lock_backup()')
     const { rows: [busy] } = await client.query(`SELECT
-      EXISTS (SELECT 1 FROM publicacoes WHERE estado = 'processando' OR etag_em_ativacao IS NOT NULL OR
-        (pedido->>'acao'='revogar_midia' AND estado<>'publicado')) OR
+      EXISTS (SELECT 1 FROM publicacoes WHERE estado = 'processando' OR etag_em_ativacao IS NOT NULL) OR
       EXISTS (SELECT 1 FROM poc_security_intents WHERE estado = 'pendente') OR
       EXISTS (SELECT 1 FROM midias WHERE fase IN ('recebendo', 'processando')) AS pending
     `)
-    if (busy.pending) throw new Error('Reconcilie os trabalhos em andamento antes do backup.')
+    if (busy.pending || await mediaRevocationsPending(client, environment)) throw new Error('Reconcilie os trabalhos em andamento antes do backup.')
     const pointer = await releaseStore.pointer()
     const createdAt = new Date().toISOString()
     const { rows: [{ xid }] } = await client.query<{ xid: string }>('SELECT pg_current_xact_id()::text AS xid')
@@ -277,6 +277,7 @@ export async function restore(payload: Payload, id: string, target: string, envi
     if (pending) throw new Error('Revogação sem desfecho independente. Mantenha o destino em quarentena.')
     if (revocations.media.length) {
       const data = Buffer.from(JSON.stringify(revocations.media)).toString('base64')
+      const resumes = Buffer.from(JSON.stringify(revocations.resumptions)).toString('base64')
       const script = join(dir, 'revogacoes.sql')
       await writeFile(script, `BEGIN;
         CREATE TABLE IF NOT EXISTS public.poc_recovery_midias_revogacoes(id uuid PRIMARY KEY,escopo jsonb NOT NULL);
@@ -295,6 +296,12 @@ export async function restore(payload: Payload, id: string, target: string, envi
               FROM public.poc_recovery_midias_revogacoes WHERE escopo ? 'referenciaEvidencia' ON CONFLICT DO NOTHING;
           END IF;
         END $recovery$;
+        INSERT INTO public.poc_audit(operador,ambiente,processo,operacao,entidade,registro,resultado,correlacao)
+          SELECT r.responsavel,'${environment}','recuperacao','recuperar_retomada_midia','midias_revogacoes',
+            r.operacao::text,'sucesso',r.correlacao
+          FROM jsonb_to_recordset(convert_from(decode('${resumes}','base64'),'UTF8')::jsonb)
+            AS r(responsavel integer,operacao uuid,correlacao uuid)
+          WHERE NOT EXISTS (SELECT FROM public.poc_audit a WHERE a.correlacao=r.correlacao AND a.operacao='retomar_revogacao');
         COMMIT`, { flag: 'wx', mode: 0o600 })
       await run('psql', ['-X', '-qw', '-v', 'ON_ERROR_STOP=1', '-f', script])
     }

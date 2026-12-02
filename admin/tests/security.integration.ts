@@ -555,7 +555,10 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     WHERE u.entidade='eventos' AND u.registro=$1 AND u.contexto='capa'
   `, [event.id])
   assert.ok(use)
-  const revocation = await submit(general, 'revogar_midia', {
+  const originalAuthor = await write('users', general, {
+    nome: 'Geral responsável pela revogação', email: 'autor-revogacao@example.invalid', perfil: 'geral', password,
+  })
+  const revocation = await submit(await login(String(originalAuthor.email)), 'revogar_midia', {
     alcance: 'utilizacao', midia: use.midia_uuid, uso: use.id, motivo: 'Bloqueio posterior ao backup de teste',
     evidencia: 'referencia_restrita_recuperacao',
   })
@@ -564,10 +567,15 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   await run()
   await run()
   await run()
+  await write(`users/${originalAuthor.id}`, general, { ativo: false }, 'PATCH')
+  await run('falhou')
+  const resumed = await json<Job>(api(`publicacoes/${revocation.id}/repetir`, general, 'POST'), 202)
+  const { rows: [auditResume] } = await mediaPool(payload).query('SELECT responsavel,correlacao FROM midias_retomadas WHERE execucao=$1',
+    [resumed.id])
   await run()
   await write(`users/${author.id}`, general, { ativo: false }, 'PATCH')
   const active = await publicManifest()
-  assert.equal(active.ativa.id, revocation.release)
+  assert.equal(active.ativa.id, resumed.release)
   assert.ok(active.revogados.includes(publicId))
   assert.ok(active.revogados.includes(assetKey))
   assert.ok(active.revogados.includes(legacyPeople.asset))
@@ -610,6 +618,9 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       WHERE r.id='${revocation.release}'
     `))
     assert.deepEqual(recoveredUse, { uso: use.id, evidencia: 'referencia_restrita_recuperacao', estado: 'revogada' })
+    const recoveredAuthor = await query(runSQL, `SELECT operador FROM poc_audit WHERE operacao='recuperar_retomada_midia'
+      AND registro='${revocation.release}' AND correlacao='${auditResume.correlacao}'`)
+    assert.equal(recoveredAuthor, String(auditResume.responsavel))
     assert.equal(restored.locked, true)
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)

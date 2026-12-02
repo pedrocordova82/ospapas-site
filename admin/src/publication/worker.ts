@@ -9,24 +9,22 @@ import { limits, mediaPool } from '../media/model.ts'
 import type { MediaFiles } from '../media/versions.ts'
 import { fetchFile } from '../media/storage.ts'
 import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
-import { securityProof } from '../security/database-proof.ts'
 import { securitySuspended } from '../security/coordination.ts'
 import { publicationRefusal, type PublicationRequest } from './authorization.ts'
 import {
   assetsOf, emptySnapshot, fileKey, hash, jsonBytes, parsePointer, parseRelease, parseSection, sections,
-  validateSnapshot, version, maxPublicJSON, type Asset, type Pointer, type Release, type Rows, type Section,
+  validateSnapshot, version, maxPublicJSON, type Asset, type Pointer, type Release, type Rows,
   type Snapshot, type Video,
 } from './contract.ts'
-import { stableID, type PendingRow } from './projection.ts'
-import { mediaRevocation } from '../media/uses.ts'
-import { recordRevocation } from './journal.ts'
+import { type PendingRow } from './projection.ts'
+import { domainTargets, loadReleaseMedia, originID, removeContext, restoreMediaIssue, storeOrigins, type Origins } from './media-revocation.ts'
+import { recordRevocation, type Resumption } from './journal.ts'
 import { assertLatestEvidence, reserveEvidence, settleEvidence } from './evidence.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'
-import { readSnapshot } from './releases.ts'
 import { missing, publicationEnvironment, ReleaseStore } from './store.ts'
 
-type Job = PublicationRequest & { id: number; release: string; created_at: Date; tentativas: string; etag_em_ativacao: string | null }
-type Source = { source: string; sha256: string; tamanho: number; version: string; generation: string }
+type Job = PublicationRequest & { created_at: Date; tentativas: string; etag_em_ativacao: string | null }
+type Source = { uuid: string; source: string; sha256: string; tamanho: number; version: string; generation: string }
 type PublicImage = Source & { alt: string }
 type Approved = { capa?: PublicImage; autorizacao?: string; video?: Source & { poster: PublicImage } }
 type Hooks = {
@@ -41,9 +39,9 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
   const load = async (id: number) => {
     if (lock) await client.query('SELECT id FROM midias WHERE id=$1 FOR SHARE', [id])
     const { rows: [asset] } = await client.query<Record<string, unknown> & {
-      arquivos: MediaFiles | null; versao: string | null; geracao_divulgacao: string;
+      arquivos: MediaFiles | null; versao: string | null; geracao_divulgacao: string; uuid: string;
     }>(`
-      SELECT m.tipo,m.fase,m.regional_id AS regional,m.digest,m.otimizado,m.publicado,m.alt,m.poster,m.posterior,
+      SELECT m.uuid,m.tipo,m.fase,m.regional_id AS regional,m.digest,m.otimizado,m.publicado,m.alt,m.poster,m.posterior,
         m.geracao_divulgacao,v.id AS versao,v.arquivos,v.poster_versao_id
       FROM midias m LEFT JOIN midias_vigentes v ON v.midia_id=m.id WHERE m.id=$1
     `, [id])
@@ -52,7 +50,7 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
   const source = (asset: Awaited<ReturnType<typeof load>>, kind: 'otimizado' | 'poster'): Source => {
     const proof = asset?.arquivos?.[kind]
     if (!asset?.versao || !proof) throw new Refusal('midia_invalida')
-    return { source: proof.chave, sha256: proof.sha256, tamanho: proof.tamanho, version: asset.versao, generation: asset.geracao_divulgacao }
+    return { uuid: asset.uuid, source: proof.chave, sha256: proof.sha256, tamanho: proof.tamanho, version: asset.versao, generation: asset.geracao_divulgacao }
   }
   const image = async (id: number, regional: number | undefined, contextualAlt?: string) => {
     const asset = await load(id)
@@ -145,6 +143,7 @@ async function patchSnapshot(
   selected: PendingRow[],
   revoked: string[],
   approvals: Map<string, Approved>,
+  origins: Origins,
 ) {
   const denied = new Set(revoked)
   const copied = new Map<string, string>()
@@ -168,6 +167,7 @@ async function patchSnapshot(
     if (capa) {
       const cover: Asset = { arquivo: await copy(capa, 'webp'), alt: capa.alt }
       Object.assign(next, { capa: cover })
+      origins[originID(item.colecao, item.id, 'capa')] = { midia: capa.uuid, versao: capa.version, chave: cover.arquivo }
     }
     if (video) {
       const current: Video = {
@@ -175,6 +175,8 @@ async function patchSnapshot(
         poster: { arquivo: await copy(video.poster, 'webp'), alt: video.poster.alt },
       }
       Object.assign(next, { video: current })
+      origins[originID(item.colecao, item.id, 'video')] = { midia: video.uuid, versao: video.version, chave: current.arquivo }
+      origins[originID(item.colecao, item.id, 'poster')] = { midia: video.poster.uuid, versao: video.poster.version, chave: current.poster.arquivo }
     }
     if (index < 0) rows.push(next)
     else rows[index] = next
@@ -200,45 +202,10 @@ function revoke(snapshot: Snapshot, target: string) {
 
 const revocationActions = new Set(['revogar','revogar_midia'])
 
-async function restoreAllowed(client: DatabaseClient, snapshot: Snapshot) {
-  const { rows } = await client.query<{ escopo: unknown }>('SELECT escopo FROM midias_revogacoes')
-  const sectionByEntity: Record<string, Section> = { regionais: 'sedes', membros: 'membros', diretoria: 'diretoria',
-    agenda: 'agenda', eventos: 'eventos' }
-  for (const row of rows) {
-    const scope = mediaRevocation(row.escopo)
-    const keys = new Set(scope.chaves)
-    if (scope.alcance === 'utilizacao') {
-      const section = sectionByEntity[scope.entidade ?? '']
-      const record = section && snapshot[section].find(value => value.id === stableID(section, scope.registro!))
-      if (record && (!keys.size || assetsOf(record).some(key => keys.has(key)))) throw new Refusal('conteudo_revogado')
-    } else if (sections.some(section => snapshot[section].some(record => assetsOf(record).some(key => !keys.size || keys.has(key))))) {
-      throw new Refusal('conteudo_revogado')
-    }
-  }
-}
-
-async function domainTargets(client: DatabaseClient, operation: string) {
-  const { rows: [row] } = await client.query<{ escopo: unknown }>(
-    'SELECT public.poc_revogacao_para_diario($1,$2) AS escopo', securityProof(['diario_midia', operation]))
-  if (!row?.escopo) throw new Refusal('revogacao_nao_registrada')
-  const scope = mediaRevocation(row.escopo)
-  if (scope.alcance === 'utilizacao' || scope.chaves.length === 0) return { alvos: [], escopo: scope }
-  const { rows } = await client.query<{ chave: string }>(`
-    SELECT DISTINCT 'midias/' || (f.prova->>'sha256') ||
-      CASE WHEN f.tipo='otimizado' AND m.tipo='video' THEN '.mp4' ELSE '.webp' END AS chave
-    FROM midias_versoes v JOIN midias m ON m.id=v.midia_id
-    CROSS JOIN LATERAL jsonb_each(v.arquivos) f(tipo,prova)
-    WHERE f.tipo IN ('otimizado','poster') AND (m.uuid <> $1 OR ($2::uuid IS NOT NULL AND v.id <> $2))
-      AND ('midias/' || (f.prova->>'sha256') ||
-        CASE WHEN f.tipo='otimizado' AND m.tipo='video' THEN '.mp4' ELSE '.webp' END)=ANY($3)
-  `, [scope.midia, scope.versao ?? null, scope.chaves])
-  const shared = new Set(rows.map(row => row.chave))
-  return { alvos: scope.chaves.filter(key => !shared.has(key)).sort(), escopo: scope }
-}
-
 async function prepareRelease(
   client: DatabaseClient,
   store: ReleaseStore,
+  vault: RecoveryStorage,
   job: Job,
   previous: Pointer | undefined,
 ) {
@@ -246,30 +213,37 @@ async function prepareRelease(
   const intent = job.pedido
   let revoked = previous?.revogados ?? []
   let ancestors = previous ? [previous.ativa, ...previous.anteriores].slice(0, 3) : []
-  let snapshot: Snapshot
+  let active = { snapshot: emptySnapshot(), origins: {} as Origins }
+  let evaluate: (() => ReturnType<typeof domainTargets>) | undefined
   let approvals: Map<string, Approved> | undefined
   let targets: Awaited<ReturnType<typeof domainTargets>> | undefined
   if (intent.acao === 'restaurar') {
     const old = previous?.anteriores.find(ref => ref.id === intent.release)
     if (!old) throw new Refusal('restauracao_indisponivel')
-    snapshot = await readSnapshot(store, old)
-    await restoreAllowed(client, snapshot)
+    active = await loadReleaseMedia(store, vault, old)
+    const issue = await restoreMediaIssue(client, active)
+    if (issue) throw new Refusal(issue)
   } else {
-    snapshot = previous ? await readSnapshot(store, previous.ativa) : emptySnapshot()
+    if (previous) active = await loadReleaseMedia(store, vault, previous.ativa)
     if (intent.acao === 'revogar') {
       revoked = [...new Set([...revoked, intent.alvo])].sort()
-      revoke(snapshot, intent.alvo)
+      revoke(active.snapshot, intent.alvo)
       ancestors = []
     } else if (intent.acao === 'revogar_midia') {
-      targets = await domainTargets(client, job.release)
+      const original = structuredClone(active)
+      const retained = await Promise.all(ancestors.map(async ref => ({ ref, media: await loadReleaseMedia(store, vault, ref) })))
+      const previouslyDenied = revoked
+      evaluate = () => domainTargets(client, intent.operacao ?? job.release, original, retained, previouslyDenied)
+      targets = await evaluate()
       revoked = [...new Set([...revoked, ...targets.alvos])].sort()
-      for (const target of targets.alvos) revoke(snapshot, target)
-      if (targets.alvos.length) ancestors = []
+      removeContext(active, targets.removed)
+      ancestors = targets.earlier
     } else {
       approvals = await approvalSnapshot(client, intent.registros)
-      await patchSnapshot(store, snapshot, intent.registros, revoked, approvals)
+      await patchSnapshot(store, active.snapshot, intent.registros, revoked, approvals, active.origins)
     }
   }
+  const { snapshot } = active
   snapshot.sedes.sort((a, b) => a.ordem - b.ordem || a.slug.localeCompare(b.slug))
   const media = validateSnapshot(snapshot, revoked)
   for (const key of media) {
@@ -307,7 +281,8 @@ async function prepareRelease(
     await store.putImmutable('releases', fileKey(job.release, section), bytes, 'application/json')
   }
   await store.putImmutable('releases', fileKey(job.release, 'manifest'), manifest, 'application/json')
-  return { pointer, approvals, snapshot, targets, snapshotMs, jsonSize, jsonFiles: files.map(([key, bytes]) => [key, bytes.length]) }
+  await storeOrigins(vault, ref, active)
+  return { pointer, approvals, active, evaluate, targets, snapshotMs, jsonSize, jsonFiles: files.map(([key, bytes]) => [key, bytes.length]) }
 }
 
 export async function publishOnce(payload: Payload, environment = publicationEnvironment(), hooks: Hooks = {}) {
@@ -386,19 +361,26 @@ export async function publishOnce(payload: Payload, environment = publicationEnv
       const preflight = await publicationRefusal(client, job)
       if (preflight) throw new Refusal(preflight)
       const previous = current.value.ativa ? current.value : undefined
-      const result = await prepareRelease(client, store, job, previous)
+      const result = await prepareRelease(client, store, evidence(), job, previous)
       const next: Pointer = {
         ...result.pointer, linhagem: current.value.linhagem, revisao: current.value.revisao + 1, geracao: randomUUID(),
       }
       if (previous?.diario) next.diario = previous.diario
-      const target = job.pedido.acao === 'revogar' ? job.pedido.alvo : result.targets
+      const resumed = job.pedido.acao === 'revogar_midia' && job.pedido.operacao
+        ? (await client.query<Resumption>('SELECT responsavel,correlacao FROM midias_retomadas WHERE execucao=$1', [job.id])).rows[0]
+        : undefined
+      const target = job.pedido.acao === 'revogar' ? job.pedido.alvo : result.targets && {
+        alvos: result.targets.alvos, escopo: result.targets.escopo, dominio: result.targets.dominio,
+        efeitos: result.targets.efeitos, retomada: resumed,
+      }
       const journal = target ? await recordRevocation(next, previous, target) : undefined
       if (journal) next.diario = journal.digest
       await hooks.beforeActivate?.()
       await client.query('UPDATE publicacoes SET etag_em_ativacao = $2 WHERE id = $1', [job.id, current.etag])
       await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
       try {
-        await client.query('SELECT pg_advisory_xact_lock_shared(502052)')
+        await client.query(job.pedido.acao === 'revogar_midia'
+          ? 'SELECT pg_advisory_xact_lock(502052)' : 'SELECT pg_advisory_xact_lock_shared(502052)')
         if (await securitySuspended(client, environment)) throw new Refusal('mudanca_seguranca_pendente')
         // Os bloqueios impedem mudanças de autorização até o fim da escrita condicional.
         const refusal = await publicationRefusal(client, job, { lock: true })
@@ -409,9 +391,13 @@ export async function publishOnce(payload: Payload, environment = publicationEnv
             throw new Refusal('midia_alterada')
           }
         }
-        if (job.pedido.acao === 'restaurar') await restoreAllowed(client, result.snapshot)
-        if (result.targets && JSON.stringify((await domainTargets(client, job.release)).alvos) !==
-          JSON.stringify(result.targets.alvos)) throw new Refusal('alcance_revogacao_alterado')
+        if (job.pedido.acao === 'restaurar') {
+          const issue = await restoreMediaIssue(client, result.active)
+          if (issue) throw new Refusal(issue)
+        }
+        if (result.evaluate && JSON.stringify(await result.evaluate()) !== JSON.stringify(result.targets)) {
+          throw new Refusal('alcance_revogacao_alterado')
+        }
         activating = true
         if (journal) {
           await reserveEvidence(evidence(), next, current)

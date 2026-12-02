@@ -583,3 +583,17 @@ test('prontidão protege o registro de utilização, as evidências e a mutaçã
   await assert.rejects(database.query("SELECT public.poc_exportar_autorizacoes_midia('[]','invalida')"), { code: '42501' })
   await startup(source)
 })
+
+test('retomadas exigem prova vinculada e histórico SQL imutável', async () => {
+  const run = await postgres(owner, await mkdtemp(join(dir, 'retomadas-protegidas-')))
+  const database = mediaPool(payload)
+  await assert.rejects(database.query('DELETE FROM midias_retomadas'), { code: '42501' })
+  await assert.rejects(database.query("SELECT public.poc_retomar_revogacao_midia('[]','invalida')"), { code: '42501' })
+  await query(run, 'ALTER TABLE public.midias_retomadas DISABLE TRIGGER midias_retomada_imutavel')
+  try {
+    await assert.rejects(startup(source), /estruturas e migrações exigidas/)
+  } finally {
+    await query(run, 'ALTER TABLE public.midias_retomadas ENABLE TRIGGER midias_retomada_imutavel')
+  }
+  await startup(source)
+})

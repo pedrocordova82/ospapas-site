@@ -27,7 +27,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM unnest(ARRAY['users_sessions', 'users', 'regionais', 'membros', 'agenda', '_agenda_v',
           'eventos', 'diretoria', 'patentes', 'categorias_atividades', 'tipos_filantropia',
           'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'midias_versoes', 'midias_vigentes', 'midias_utilizacoes', 'midias_autorizacoes', 'midias_revogacoes',
-          'midias_revogacoes_evidencias', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'midias_revogacoes_evidencias', 'midias_retomadas', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
@@ -62,6 +62,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_utilizacoes', 'midia_id', 'integer', true), ('midias_utilizacoes', 'vinculada_em', 'timestamp with time zone', true),
           ('midias_autorizacoes', 'uso_id', 'uuid', true), ('midias_autorizacoes', 'versao_id', 'uuid', true),
           ('midias_autorizacoes', 'geracao', 'bigint', true), ('midias_autorizacoes', 'poster_geracao', 'bigint', false),
+          ('midias_retomadas', 'operacao', 'uuid', true), ('midias_retomadas', 'execucao', 'integer', true),
+          ('midias_retomadas', 'responsavel', 'integer', true), ('midias_retomadas', 'correlacao', 'uuid', true),
           ('midias_revogacoes', 'escopo', 'jsonb', true), ('midias_revogacoes_evidencias', 'evidencia', 'text', true),
           ('midias', 'operador_processamento', 'integer', false),
           ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
@@ -108,6 +110,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias', 'poc_geracao', 'poc_geracao_midia', 19, NULL),
           ('midias', 'poc_audit_evolucao', 'poc_audit_evolucao_midia', 17, NULL),
           ('midias_autorizacoes', 'midias_autorizacao_imutavel', 'poc_keep_audit', 58, NULL),
+          ('midias_retomadas', 'midias_retomada_imutavel', 'poc_keep_audit', 58, NULL),
           ('midias_revogacoes', 'midias_revogacao_imutavel', 'poc_keep_audit', 58, NULL),
           ('midias_revogacoes_evidencias', 'midias_revogacao_evidencia_imutavel', 'poc_keep_audit', 58, NULL),
           ('midias_versoes', 'poc_versao_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
@@ -178,6 +181,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_autorizacoes', 'midias_autorizacoes_midia_id_versao_id_fkey', 'FOREIGN KEY (midia_id, versao_id) REFERENCES midias_versoes(midia_id, id)', 'midias_versoes'),
           ('midias_autorizacoes', 'midias_autorizacoes_poster_id_poster_versao_id_fkey', 'FOREIGN KEY (poster_id, poster_versao_id) REFERENCES midias_versoes(midia_id, id) MATCH FULL', 'midias_versoes'),
           ('midias_utilizacoes', 'midias_utilizacoes_entidade_registro_contexto_item_key', 'UNIQUE (entidade, registro, contexto, item)', NULL),
+          ('midias_retomadas', 'midias_retomadas_pkey', 'PRIMARY KEY (anterior)', NULL),
+          ('midias_retomadas', 'midias_retomadas_execucao_key', 'UNIQUE (execucao)', NULL),
+          ('midias_retomadas', 'midias_retomadas_operacao_fkey', 'FOREIGN KEY (operacao) REFERENCES midias_revogacoes(id)', 'midias_revogacoes'),
+          ('midias_retomadas', 'midias_retomadas_responsavel_fkey', 'FOREIGN KEY (responsavel) REFERENCES users(id)', 'users'),
           ('midias_versoes', 'midias_versoes_pkey', 'PRIMARY KEY (id)', NULL),
           ('midias_versoes', 'midias_versoes_midia_id_id_key', 'UNIQUE (midia_id, id)', NULL),
           ('midias_versoes', 'midias_versoes_midia_id_sequencia_key', 'UNIQUE (midia_id, sequencia)', NULL),
@@ -228,6 +235,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
           ('poc_exportar_autorizacoes_midia(text,text)', '8dc4763fb5fa0e75af735a645cb0a3c5427a09329769a5fbcb05349f033f907a'),
+          ('poc_retomar_revogacao_midia(text,text)', 'de51790656d7cffdcff9279dddf00842b213d37c3f5ca78dfc49abd7ea5ed69e'),
           ('poc_lock_backup()', '08a3d046b62cac18e49dc4fed47e584756f4973464efc5bc3318b069d68ebc05'),
           ('poc_sincronizar_uso_midia(text,integer)', '3cbf073c6ee9ad09355c14d6454349d86e569f31406c059f2e3ed3ca61cfef4f'),
           ('poc_atualizar_uso_midia()', '9009b39272cf6f6703823f0a13cc6457f5b49b873635e2d31aa81ed0a0711b0e'),
@@ -271,7 +279,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_uso_midia_impedido(uuid,uuid,uuid,uuid,uuid,text,integer,text,timestamptz)',true),
           ('poc_estado_uso_midia(uuid,text)',true),('poc_autorizar_uso_midia(text,text)',true),
           ('poc_registrar_revogacao_midia(text,text)',true),('poc_revogacao_para_diario(text,text)',true),
-          ('poc_exportar_autorizacoes_midia(text,text)',true)
+          ('poc_exportar_autorizacoes_midia(text,text)',true),('poc_retomar_revogacao_midia(text,text)',true)
         ) expected(signature,execute)
         WHERE NOT EXISTS (SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.' || expected.signature)
           AND p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
@@ -347,7 +355,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         OR has_table_privilege(r.oid, 'public.midias_versoes', 'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
         OR has_any_column_privilege(r.oid, 'public.midias_versoes', 'INSERT, UPDATE')
         OR EXISTS (SELECT FROM unnest(ARRAY['midias_utilizacoes','midias_autorizacoes',
-          'midias_revogacoes','midias_revogacoes_evidencias']) AS name
+          'midias_revogacoes','midias_revogacoes_evidencias','midias_retomadas']) AS name
           WHERE has_table_privilege(r.oid,'public.' || name,'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
             OR has_any_column_privilege(r.oid,'public.' || name,'INSERT, UPDATE'))
         OR has_column_privilege(r.oid, 'public.midias', 'versao_atual', 'INSERT, UPDATE')

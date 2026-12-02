@@ -1,3 +1,4 @@
+import { mediaUseIssue } from '../media/uses.ts'
 import { sql } from '@payloadcms/db-postgres'
 import { APIError, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type CollectionConfig, type Field, type PayloadRequest } from 'payload'
 import { approvedPhoto, eligiblePoster } from '../media/approval.ts'
@@ -120,6 +121,10 @@ export async function personPublicationIssue(req: PayloadRequest, section: 'memb
     return 'Regularize os campos obrigatórios do cadastro antes de publicar.'
   }
   const cover = relationID(doc[member ? 'fotoMidia' : 'capaMidia'])
+  if (cover) {
+    const issue = await mediaUseIssue(req, { entidade: section, registro: doc.id, contexto: 'foto', midia: cover })
+    if (issue) return issue
+  }
   const image = cover ? await photo(req, cover) : null
   const trx = await session(req)
   const confirmed = cover && trx && (await trx.execute(sql`SELECT id FROM midias_vigentes WHERE midia_id=${cover}`)).rows[0]
