@@ -276,6 +276,7 @@ test('Revogação liga o evento idempotente só no CAS e preserva a ordem dos al
     await assert.rejects(assertLatestEvidence(vault, original!.value), /Manifesto regredido/)
     const chain = [...(await readRevocations(vault, active.value)).entries()]
     const prior = chain[1]
+    assert.equal(prior[1].versao, 1)
     const truncated = { ...active.value, diario: prior[0], revogados: [prior[1].alvo] }
     assert.equal((await readRevocations(vault, truncated)).size, 1)
     await assert.rejects(recoveryRevocations(vault, original!.value, truncated), /truncado/)

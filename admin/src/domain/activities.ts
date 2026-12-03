@@ -1,8 +1,9 @@
 import { createHash } from 'node:crypto'
 import { sql } from '@payloadcms/db-postgres'
-import { APIError, type CollectionBeforeChangeHook, type Endpoint, type Field, type PayloadRequest } from 'payload'
+import { APIError, type CollectionAfterChangeHook, type CollectionBeforeChangeHook, type Endpoint, type Field, type PayloadRequest } from 'payload'
 import { actor, deny, geral, rejectNested, relationID } from '../access/policies.ts'
 import { approvedPhoto, eligiblePoster, isApprovedVideo } from '../media/approval.ts'
+import { grantUse, mediaUseIssue } from '../media/uses.ts'
 import { session } from '../security/database.ts'
 import { checkUnit } from '../security/controls.ts'
 import { periodo, temporalField } from './temporal.ts'
@@ -65,6 +66,7 @@ const entries = (value: unknown): RecordData[] => Array.isArray(value) ? value.m
 const indicators = (doc: RecordData) => [
   present(doc.impacto) ? doc.impacto : null, doc.quantidadeBeneficiarios ?? null, doc.publicoAtendidoInstituicao ?? null,
 ]
+const confirmedRows = new WeakMap<PayloadRequest, Set<number>>()
 const clearedVerification = { evidencia: null, assinatura: null, verificador: null, verificadoEm: null }
 const invalid = (message: string): never => { throw new APIError(message, 400) }
 
@@ -124,9 +126,20 @@ export async function activityPublicationIssue(req: PayloadRequest, domain: Doma
       return 'Confirme os valores dos indicadores antes da divulgação.'
     }
   }
-  if (relationID(doc.capaMidia)) await inspectMedia(req, { midia: doc.capaMidia, altNoUso: doc.altNoUso }, regional, true, true)
-  if (relationID(doc.videoMidia)) await inspectMedia(req, { midia: doc.videoMidia }, regional, true)
+  for (const [contexto, media] of [['capa', doc.capaMidia], ['video', doc.videoMidia]] as const) {
+    const midia = relationID(media)
+    if (!midia) continue
+    const issue = await mediaUseIssue(req, { entidade: domain, registro: doc.id, contexto, midia })
+    if (issue) return issue
+    await inspectMedia(req, { midia, altNoUso: doc.altNoUso }, regional, true, contexto === 'capa')
+  }
   for (const row of entries(doc.galeria)) {
+    const midia = relationID(row.midia)
+    if (midia) {
+      const issue = await mediaUseIssue(req, { entidade: domain, registro: doc.id, contexto: 'galeria', midia,
+        item: row.id, poster: relationID(row.poster) }, domain === 'filantropia')
+      if (issue) return issue
+    }
     const version = await inspectMedia(req, row, regional, true)
     const grant = group(row.divulgacao)
     if (domain === 'filantropia' && (grant.situacao !== 'autorizada' || grant.finalidade !== 'site_institucional' ||
@@ -189,7 +202,9 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
       (doc.responsabilidadeRegional === true) !== (originalDoc?.responsabilidadeRegional === true))
   if (gallerySubmitted || (contextChanged && entries(doc.galeria).length > 0)) {
     const previousRows = new Map(entries(originalDoc?.galeria).map(row => [row.id, row]))
-    data.galeria = await Promise.all(entries(doc.galeria).map(async (row) => {
+    const verifiedItems = new Set<number>()
+    confirmedRows.set(req, verifiedItems)
+    data.galeria = await Promise.all(entries(doc.galeria).map(async (row, index) => {
       if (gallerySubmitted) {
         rejectNested(row.midia)
         rejectNested(row.poster)
@@ -202,6 +217,7 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
       if (grant.situacao === 'autorizada' && grant.verificar === true) {
         if (!version) invalid('Confirme a versão da mídia e do pôster antes de autorizar a divulgação.')
         if (!originalDoc?.id || grant.finalidade !== 'site_institucional') invalid('Salve a ação e informe a finalidade antes de autorizar a divulgação.')
+        verifiedItems.add(index)
         return { ...row, divulgacao: { ...verified(req, grant.evidencia, hash([originalDoc.id, regional, grant.finalidade, version])),
           finalidade: grant.finalidade, situacao: 'autorizada' } }
       }
@@ -246,6 +262,25 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
     if (issue) invalid(issue)
   }
   return data
+}
+
+export const confirmCharityUses: CollectionAfterChangeHook = async ({ doc, req }) => {
+  const items = confirmedRows.get(req)
+  confirmedRows.delete(req)
+  if (!items?.size) return doc
+  const trx = await session(req)
+  if (!trx) throw new APIError('A autorização exige transação.', 409)
+  await trx.execute(sql`SELECT public.poc_sincronizar_uso_midia('filantropia',${doc.id})`)
+  for (const index of items) {
+    const item = entries(doc.galeria)[index]
+    const grant = group(item?.divulgacao)
+    const { rows: [use] } = await trx.execute(sql`
+      SELECT id FROM midias_uso_atual WHERE entidade='filantropia' AND registro=${doc.id} AND item=${item?.id}
+    `)
+    if (!use || typeof grant.evidencia !== 'string') throw new APIError('A utilização exige verificação explícita.', 409)
+    await grantUse(req, String(use.id), 'site_institucional', grant.evidencia)
+  }
+  return doc
 }
 
 export function validatePublicationEndpoint(domain: Domain): Endpoint {

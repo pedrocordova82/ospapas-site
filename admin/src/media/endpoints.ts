@@ -1,9 +1,11 @@
-import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
+import { assertOperational, requireDirectConnection, session, type DatabaseClient } from '../security/database.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
 import { APIError, type Endpoint, type PayloadRequest } from 'payload'
 import { actor, deny, relationID, rejectNested } from '../access/policies.ts'
+import { sql } from '@payloadcms/db-postgres'
+import { grantUse, useID } from './uses.ts'
 import { eligiblePoster, validAlt } from './approval.ts'
 import { detectMedia, receiveBody } from './ingest.ts'
 import { limits, mediaPool, originalKey, reservation, temporaryRoot, type Media } from './model.ts'
@@ -218,6 +220,7 @@ const publish: Endpoint['handler'] = async req => {
     await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
     await lockOperator(client, req)
     await auditContext(client, req)
+    await client.query('SELECT pg_advisory_xact_lock_shared(502052)')
     const { rows: [current] } = await client.query<{
       tipo: string; posterior: string | null; alt: string | null;
     }>(`
@@ -228,6 +231,13 @@ const publish: Endpoint['handler'] = async req => {
     `, [doc.id, regional ?? null])
     const version = current && await confirmedAsset(client, Number(doc.id))
     if (!current || !version) throw new APIError('A aprovação exige mídia pronta com versão confirmada.', 409)
+
+    const { rows: [{ impedida }] } = await client.query(`
+      SELECT public.poc_uso_midia_impedido(NULL,m.uuid::uuid,v.id,p.uuid::uuid,v.poster_versao_id,NULL,NULL,NULL,NULL) AS impedida
+      FROM midias m JOIN midias_vigentes v ON v.midia_id=m.id LEFT JOIN midias p ON p.id=v.poster_midia_id
+      WHERE m.id=$1
+    `, [doc.id])
+    if (impedida) throw new APIError('A mídia está sob revogação de segurança.', 409)
 
     const alt = typeof value === 'string' ? value.trim() : current.alt ?? ''
     if (current.tipo === 'imagem' && !validAlt(alt)) {
@@ -448,6 +458,46 @@ const download: Endpoint['handler'] = async req => {
   return new Response(stream, { headers, status: object.ContentRange ? 206 : 200 })
 }
 
+async function listUses(req: PayloadRequest) {
+  const media = await scopedMedia(req)
+  const user = actor(req)
+  const { rows } = await mediaPool(req.payload).query(`
+    SELECT u.id,u.entidade,u.registro,u.contexto,u.item,u.versao,a.estado
+    FROM midias_uso_atual u,LATERAL public.poc_estado_uso_midia(u.id,'site_institucional') a
+    WHERE u.midia_id=$1 AND ($2 OR (u.entidade NOT IN ('filantropia','diretoria') AND u.regional_id=$3))
+    ORDER BY u.entidade,u.registro,u.contexto,u.item
+  `, [media.id, user?.perfil === 'geral', relationID(user?.regional) ?? null])
+  return Response.json({ utilizacoes: rows }, { headers: { 'Cache-Control': 'no-store' } })
+}
+
+async function authorizeUse(req: PayloadRequest) {
+  const media = await scopedMedia(req)
+  const use = req.routeParams?.uso
+  const data = await body(req, ['finalidade'])
+  if (!useID(use) || !['site_institucional','uso_administrativo'].includes(String(data.finalidade))) {
+    throw new APIError('Informe utilização e finalidade válidas.', 400)
+  }
+  const transaction = await req.payload.db.beginTransaction()
+  if (transaction == null) throw new APIError('A autorização exige transação.', 409)
+  req.transactionID = transaction
+  try {
+    const trx = await session(req)
+    if (!trx) deny()
+    const { rows: [target] } = await trx.execute(sql`
+      SELECT id FROM midias_uso_atual WHERE id=${use} AND midia_id=${media.id} AND entidade<>'filantropia'
+    `)
+    if (!target) deny()
+    const autorizacao = await grantUse(req, use, String(data.finalidade))
+    await req.payload.db.commitTransaction(transaction)
+    return Response.json({ autorizacao }, { status: 201, headers: { 'Cache-Control': 'no-store' } })
+  } catch (error) {
+    await req.payload.db.rollbackTransaction(transaction)
+    throw error
+  } finally {
+    delete req.transactionID
+  }
+}
+
 export const mediaEndpoints: Endpoint[] = [
   { method: 'post', path: '/reserva', handler: reserve },
   { method: 'put', path: '/:uuid/envio', handler: upload },
@@ -455,6 +505,8 @@ export const mediaEndpoints: Endpoint[] = [
   { method: 'post', path: '/:uuid/publicar', handler: publish },
   { method: 'post', path: '/:uuid/retirar-aprovacao', handler: withdrawApproval },
   { method: 'post', path: '/:uuid/poster', handler: poster },
+  { method: 'get', path: '/:uuid/utilizacoes', handler: listUses },
+  { method: 'post', path: '/:uuid/utilizacoes/:uso/autorizar', handler: authorizeUse },
   { method: 'get', path: '/:uuid/versao-atual', handler: readVersion },
   { method: 'post', path: '/:uuid/reconciliar-versao', handler: reconcileVersion },
   { method: 'get', path: '/:uuid/arquivo/:arquivo', handler: download },

@@ -578,6 +578,44 @@ test('troca de pôster, finalidade ou contexto invalida a autorização da galer
   await json(await validate())
 })
 
+test('utilização de galeria conserva identidade na ordenação e exige nova autorização na reinclusão', async () => {
+  const one = await mediaFixture('identidade-verde.png', await colorFixture('#157938'))
+  const two = await mediaFixture('identidade-amarela.png', await colorFixture('#ddcb24'))
+  const action = await write('filantropia', geral, {
+    titulo: 'Ação para identidade', cidade: 'Brasília', estado: 'DF', descricao: 'Ação de teste',
+    apresentacao: 'historica', periodo: { inicio: { ano: 2026 } },
+    galeria: [{ midia: one.id }, { midia: two.id }],
+  }, true)
+  const path = `filantropia/${action.id}`
+  const gallery = action.galeria as Doc[]
+  const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'referencia_privada' }
+  const row = (item: Doc, divulgacao?: object) => ({ id: item.id, midia: item.midia, divulgacao })
+  await write(path, geral, { galeria: [row(gallery[0], grant), row(gallery[1], grant)] })
+  const query = async () => {
+    const { rows } = await mediaPool(payload).query(`
+      SELECT u.id,u.item,u.revisao,a.estado,a.autorizacao
+      FROM midias_uso_atual u,LATERAL public.poc_estado_uso_midia(u.id,'site_institucional') a
+      WHERE u.entidade='filantropia' AND u.registro=$1 ORDER BY u.item
+    `, [action.id])
+    return rows
+  }
+  const original = await query()
+  assert.equal(original.length, 2)
+  assert.ok(original.every(entry => entry.estado === 'vigente'))
+  await write(path, geral, { galeria: [row(gallery[1]), row(gallery[0])] })
+  assert.deepEqual(await query(), original)
+  await write(path, geral, { galeria: [row(gallery[1])] })
+  await write(path, geral, { galeria: [row(gallery[0]), row(gallery[1])] })
+  const reinserted = (await query()).find(entry => entry.item === gallery[0].id)
+  assert.equal(reinserted.id, original.find(entry => entry.item === gallery[0].id)?.id)
+  assert.equal(reinserted.estado, 'invalidada')
+  await denied(await api(path + '/validar-publicacao', geral, 'POST'), [400])
+  await write(path, geral, { galeria: [row(gallery[0], grant), row(gallery[1])] })
+  await json(await api(path + '/validar-publicacao', geral, 'POST'))
+  assert.notEqual((await query()).find(entry => entry.item === gallery[0].id)?.autorizacao, reinserted.autorizacao)
+  assert.doesNotMatch(JSON.stringify(await query()), /referencia_privada/)
+})
+
 test('auditoria registra alterações editoriais isoladas e omite URLs privadas e evidências', async () => {
   const agenda = await write('agenda', brasilia, approvedAgenda, true)
   const event = await write('eventos', brasilia, {}, true)

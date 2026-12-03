@@ -1,4 +1,5 @@
-import { APIError, type CollectionBeforeChangeHook } from 'payload'
+import { APIError, type CollectionBeforeChangeHook, type PayloadRequest } from 'payload'
+import { mediaUseIssue } from '../media/uses.ts'
 import { validAlt } from '../media/approval.ts'
 
 export const unitTypes = [
@@ -70,6 +71,10 @@ export const validateUnit: CollectionBeforeChangeHook = ({ data, originalDoc, op
     }
   }
   return data
+}
+
+export function unitMediaIssue(req: PayloadRequest, unit: number, image: number) {
+  return mediaUseIssue(req, { entidade: 'regionais', registro: unit, contexto: 'capa', midia: image })
 }
 
 export function unitPublicationIssue(doc: Record<string, unknown>, cover: number | undefined) {

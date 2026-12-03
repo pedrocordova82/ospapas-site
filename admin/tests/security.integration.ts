@@ -128,7 +128,7 @@ async function login(email: string, secret = password) {
   return (await json<{ token: string }>(api('users/login', undefined, 'POST', { email, password: secret }), 200)).token
 }
 
-function submit(token: string, acao: 'publicar' | 'revogar', fields: object) {
+function submit(token: string, acao: 'publicar' | 'revogar' | 'revogar_midia', fields: object) {
   return json<Job>(api('publicacoes/solicitar', token, 'POST', { acao, ambiente: 'dev', ...fields },
     { 'Idempotency-Key': randomUUID() }), 202)
 }
@@ -481,6 +481,9 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     const bytes = Buffer.from(await ciphertext.Body!.transformToByteArray())
     assert.notEqual(bytes.subarray(0, 5).toString(), 'PGDMP')
     assert.equal((await recoveryStore.get(`sets/${recovery.id}/database`)).subarray(0, 5).toString(), 'PGDMP')
+    const history = JSON.parse((await recoveryStore.get(`sets/${recovery.id}/autorizacoes-midias`)).toString())
+    assert.ok(history.autorizacoes.length >= 2)
+    assert.equal((await mediaPool(payload).query('SELECT * FROM midias_autorizacoes')).rows.length, 0)
   } finally {
     recoveryStore.close()
   }
@@ -546,15 +549,36 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   const assetKey: string = eventRelease.dados[0].capa.arquivo
   await submit(general, 'revogar', { alvo: publicId })
   await submit(general, 'revogar', { alvo: assetKey })
-  const revocation = await submit(general, 'revogar', { alvo: legacyPeople.asset })
+  await submit(general, 'revogar', { alvo: legacyPeople.asset })
+  const { rows: [use] } = await mediaPool(payload).query(`
+    SELECT u.id,u.midia_uuid FROM midias_uso_atual u
+    WHERE u.entidade='eventos' AND u.registro=$1 AND u.contexto='capa'
+  `, [event.id])
+  assert.ok(use)
+  const originalAuthor = await write('users', general, {
+    nome: 'Geral responsável pela revogação', email: 'autor-revogacao@example.invalid', perfil: 'geral', password,
+  })
+  const revocation = await submit(await login(String(originalAuthor.email)), 'revogar_midia', {
+    alcance: 'utilizacao', midia: use.midia_uuid, uso: use.id, motivo: 'Bloqueio posterior ao backup de teste',
+    evidencia: 'referencia_restrita_recuperacao',
+  })
   // O pedido pendente precede a revogação local. A cópia restaurada deve mantê-lo em quarentena.
+  const beforeRefusal = await publicManifest()
+  const rejected = await run('falhou')
+  assert.equal(rejected && 'reason' in rejected && rejected.reason, 'origem_revogacao_inconclusiva')
+  assert.deepEqual(await publicManifest(), beforeRefusal)
   await run()
   await run()
   await run()
+  await write(`users/${originalAuthor.id}`, general, { ativo: false }, 'PATCH')
+  await run('falhou')
+  const resumed = await json<Job>(api(`publicacoes/${revocation.id}/repetir`, general, 'POST'), 202)
+  const { rows: [auditResume] } = await mediaPool(payload).query('SELECT responsavel,correlacao FROM midias_retomadas WHERE execucao=$1',
+    [resumed.id])
   await run()
   await write(`users/${author.id}`, general, { ativo: false }, 'PATCH')
   const active = await publicManifest()
-  assert.equal(active.ativa.id, revocation.release)
+  assert.equal(active.ativa.id, resumed.release)
   assert.ok(active.revogados.includes(publicId))
   assert.ok(active.revogados.includes(assetKey))
   assert.ok(active.revogados.includes(legacyPeople.asset))
@@ -567,7 +591,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
   ])
   assert.deepEqual(live, active)
   assert.deepEqual(await publicManifest(), active)
-  assert.equal(result.revocationsAfterBackup, 3)
+  assert.equal(result.revocationsAfterBackup, 4)
   assert.equal(result.promotion, 'revisao_obrigatoria')
   const dir = await mkdtemp(join(tmpdir(), 'ospapas-rec-check-'))
   const vault = new RecoveryStorage('dev')
@@ -588,6 +612,18 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
       restored.versions >= 1 && restored.media === 4 && restored.mediaVersions === 4 && restored.audit >= 2 && restored.published === 1)
+    assert.ok(Number(await query(runSQL, 'SELECT count(*) FROM midias_autorizacoes')) >= 2)
+    assert.equal((await mediaPool(payload).query('SELECT * FROM midias_revogacoes_evidencias')).rows.length, 0)
+    const recoveredUse = JSON.parse(await query(runSQL, `
+      SELECT json_build_object('uso',r.escopo->>'uso','evidencia',e.evidencia,'estado',a.estado)
+      FROM midias_revogacoes r JOIN midias_revogacoes_evidencias e USING(id),
+      LATERAL public.poc_estado_uso_midia((r.escopo->>'uso')::uuid,'site_institucional') a
+      WHERE r.id='${revocation.release}'
+    `))
+    assert.deepEqual(recoveredUse, { uso: use.id, evidencia: 'referencia_restrita_recuperacao', estado: 'revogada' })
+    const recoveredAuthor = await query(runSQL, `SELECT operador FROM poc_audit WHERE operacao='recuperar_retomada_midia'
+      AND registro='${revocation.release}' AND correlacao='${auditResume.correlacao}'`)
+    assert.equal(recoveredAuthor, String(auditResume.responsavel))
     assert.equal(restored.locked, true)
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)

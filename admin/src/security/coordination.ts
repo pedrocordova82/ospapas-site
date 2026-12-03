@@ -38,6 +38,18 @@ export async function securitySuspended(client: DatabaseClient, environment: Env
   return Boolean(active)
 }
 
+export async function mediaRevocationsPending(client: DatabaseClient, environment: Environment) {
+  const { rows: [state] } = await client.query<{ pending: boolean }>(`
+    SELECT EXISTS (SELECT FROM midias_revogacoes r WHERE NOT EXISTS (
+      SELECT FROM publicacoes p WHERE p.ambiente=$1 AND p.estado='publicado' AND p.pedido->>'acao'='revogar_midia'
+        AND (p.release=r.id::text OR EXISTS (
+          SELECT FROM midias_retomadas t WHERE t.operacao=r.id AND t.execucao=p.id AND t.ambiente=$1
+        ))
+    )) AS pending
+  `, [environment])
+  return state.pending
+}
+
 export async function checkSecurity(req: PayloadRequest) {
   const environment = publicationEnvironment()
   const id = await req.transactionID
@@ -119,7 +131,7 @@ async function establish(payload: Payload, intent: Intent, entry: Registered, en
   try {
     if (observed) {
       const { rows } = await pool.query(
-        "SELECT id FROM publicacoes WHERE ambiente = $1 AND release = $2 AND pedido->>'acao' = 'revogar'",
+        "SELECT id FROM publicacoes WHERE ambiente = $1 AND release = $2 AND pedido->>'acao' IN ('revogar','revogar_midia')",
         [intent.ambiente, observed.id],
       )
       if (rows.length) {
