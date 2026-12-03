@@ -6,8 +6,10 @@ import sharp from 'sharp'
 import type { DatabaseClient } from '../security/database.ts'
 import { limits, originalKey, type Media } from './model.ts'
 import { hashFile, validateVideoDerivative, verifyOriginal } from './processing.ts'
-import { fetchMediaFile, type ObjectProof } from './objects.ts'
+import { fetchMediaFile, physicalProof, type ObjectProof } from './objects.ts'
 export { retainedMediaKey } from './objects.ts'
+import { publicationEnvironment } from '../publication/store.ts'
+import { storage } from './storage.ts'
 import { detectMedia } from './ingest.ts'
 
 export type FileProof = ObjectProof
@@ -28,9 +30,11 @@ export async function confirmVersion(
   data: { arquivos?: MediaFiles; largura?: number | null; altura?: number | null; duracao?: number | null;
     posterior?: number | null; posterVersao?: string | null; tentativa?: number },
 ) {
+  const { destination, bucket } = storage()
   const { rows: [result] } = await client.query<{ id: string | null }>(
-    'SELECT public.poc_confirmar_versao_midia($1, $2, $3, $4) AS id',
-    [media.id, mode, media.geracao_divulgacao, data],
+    'SELECT public.poc_confirmar_midia_fisica($1,$2) AS id',
+    await physicalProof(client, 'confirmar_objetos_midia', media.id, mode, media.geracao_divulgacao, data,
+      publicationEnvironment(), destination, bucket),
   )
   return result.id
 }
@@ -38,21 +42,6 @@ export async function confirmVersion(
 export async function workerAudit(client: DatabaseClient, operator: number | null, environment: string) {
   await client.query(`SELECT set_config('poc.operador',$1,true), set_config('poc.ambiente',$2,true),
     set_config('poc.correlacao',$3,true)`, [String(operator ?? ''), environment, randomUUID()])
-}
-
-export async function verifyStoredFiles(client: DatabaseClient, files: MediaFiles) {
-  const dir = await mkdtemp(join(tmpdir(), 'ospapas-midia-integridade-'))
-  try {
-    const unique = new Map(Object.values(files).map(proof => [proof.chave, proof]))
-    let index = 0
-    for (const proof of unique.values()) {
-      const local = join(dir, String(index++))
-      await fetchMediaFile(client, proof.chave, local, proof.tamanho, proof)
-      await verifyFile(local, proof)
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
 }
 
 export async function legacyFiles(client: DatabaseClient, row: Media) {

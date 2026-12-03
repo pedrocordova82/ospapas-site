@@ -2,10 +2,13 @@ import { randomUUID } from 'node:crypto'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { mkdtemp, rm } from 'node:fs/promises'
-import type { DatabaseClient } from '../security/database.ts'
+import pg from 'pg'
+import { adminConfig } from '../config.ts'
+import { assertDisposableDatabaseIdentity, disposableDatabaseIdentityQuery } from '../experimental.ts'
+import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
 import { securityProof } from '../security/database-proof.ts'
 import { publicationEnvironment } from '../publication/store.ts'
-import { fetchFile, fetchObject, headObject, removeObject, storage, storeFile } from './storage.ts'
+import { checkStorageBucket, fetchFile, fetchObject, headObject, removeObject, storage, storeFile } from './storage.ts'
 import { hashFile } from './processing.ts'
 
 export type ObjectProof = { chave: string; sha256: string; tamanho: number }
@@ -32,6 +35,29 @@ export async function mediaIdentity(client: DatabaseClient, key: string) {
   return object
 }
 
+export async function recognizedLegacy(client: DatabaseClient, key: string) {
+  const result = await client.query(`
+    SELECT 1 FROM midias_objetos_legados l WHERE l.chave_logica=$1
+    AND NOT EXISTS (SELECT FROM midias_objetos_vinculos b WHERE b.chave_logica=l.chave_logica)
+  `, [key])
+  return Boolean(result.rowCount)
+}
+
+async function physicalMismatch(object: ObjectIdentity, missing = false): Promise<never> {
+  if (object.id) await recordObjectIncident(object.id)
+  throw new ObjectIntegrityError(missing)
+}
+
+async function storageFailure(error: unknown, object: ObjectIdentity): Promise<never> {
+  const response = error as { name?: string; $metadata?: { httpStatusCode?: number } }
+  if (response.$metadata?.httpStatusCode === 404 && response.name !== 'NoSuchBucket') {
+    // Uma chave ausente só caracteriza incidente se o destino próprio estiver disponível.
+    await checkStorageBucket()
+    return physicalMismatch(object, true)
+  }
+  throw error
+}
+
 export async function checkPhysical(object: ObjectIdentity, proof?: ObjectProof) {
   const { bucket, destination } = storage()
   if (object.incidente || object.bucket !== bucket || object.destino !== destination ||
@@ -39,39 +65,72 @@ export async function checkPhysical(object: ObjectIdentity, proof?: ObjectProof)
       (proof && (object.sha256 !== proof.sha256 || object.tamanho !== proof.tamanho))) {
     throw new ObjectIntegrityError()
   }
-  const head = await headObject(object.chave).catch((error: unknown) => {
-    const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-    if (status === 404 || status === 405) throw new ObjectIntegrityError(true)
-    throw error
-  })
+  const head = await headObject(object.chave).catch(error => storageFailure(error, object))
   if (head.VersionId !== object.versao_fisica || head.DeleteMarker ||
-      head.ContentLength !== object.tamanho || head.ContentType !== object.mime) throw new ObjectIntegrityError()
+      head.ContentLength !== object.tamanho || head.ContentType !== object.mime) await physicalMismatch(object)
 }
 
-export async function checkMediaObject(client: DatabaseClient, proof: ObjectProof) {
+export async function checkMediaObject(client: DatabaseClient, proof: ObjectProof, allowLegacy = true) {
   const object = await mediaIdentity(client, proof.chave)
   if (object) await checkPhysical(object, proof)
-  return Boolean(object)
+  else if (!allowLegacy || !await recognizedLegacy(client, proof.chave)) throw new ObjectIntegrityError()
+  return object
 }
 
-export async function fetchMediaObject(client: DatabaseClient, key: string, range?: string, proof?: ObjectProof) {
-  const object = await mediaIdentity(client, key)
-  if (!object) return fetchObject(key, range)
-  await checkPhysical(object, proof)
-  const result = await fetchObject(object.chave, range, object.versao_fisica).catch((error: unknown) => {
-    const status = (error as { $metadata?: { httpStatusCode?: number } })?.$metadata?.httpStatusCode
-    if (status === 404 || status === 405) throw new ObjectIntegrityError(true)
-    throw error
-  })
-  if (result.VersionId !== object.versao_fisica || result.DeleteMarker) {
-    await result.Body?.transformToWebStream().cancel()
-    throw new ObjectIntegrityError()
+export async function revalidateObjects(client: DatabaseClient, proofs: ObjectProof[], options: { legacy?: boolean; lock?: boolean } = {}) {
+  const checked = new Map<string,ObjectIdentity>()
+  for (const proof of new Map(proofs.map(proof => [proof.chave, proof])).values()) {
+    const object = await mediaIdentity(client, proof.chave)
+    if (!object) {
+      if (!options.legacy || !await recognizedLegacy(client, proof.chave)) throw new ObjectIntegrityError()
+      continue
+    }
+    if (object.sha256 !== proof.sha256 || object.tamanho !== proof.tamanho) throw new ObjectIntegrityError()
+    if (checked.has(object.id)) continue
+    await checkPhysical(object, proof)
+    checked.set(object.id, object)
+  }
+  if (options.lock && checked.size) {
+    const ids = [...checked.keys()].sort()
+    for (const id of ids) await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,502054))', [id])
+    if ((await client.query('SELECT 1 FROM midias_objetos_incidentes WHERE objeto_id=ANY($1::uuid[]) LIMIT 1', [ids])).rowCount) {
+      throw new ObjectIntegrityError()
+    }
+  }
+}
+
+async function readPhysical(object: ObjectIdentity, range?: string) {
+  const result = await fetchObject(object.chave, range, object.versao_fisica).catch(error => storageFailure(error, object))
+  const size = range ? Number(result.ContentRange?.split('/')[1]) : result.ContentLength
+  if (result.VersionId !== object.versao_fisica || result.DeleteMarker || size !== object.tamanho || result.ContentType !== object.mime) {
+    await result.Body?.transformToWebStream().cancel().catch(() => undefined)
+    await physicalMismatch(object)
   }
   return result
 }
 
-export function fetchMediaFile(client: DatabaseClient, key: string, path: string, maximum: number, proof?: ObjectProof) {
-  return fetchFile(key, path, maximum, fetchMediaObject(client, key, undefined, proof))
+export async function fetchMediaObject(client: DatabaseClient, key: string, range?: string, proof?: ObjectProof) {
+  const object = await mediaIdentity(client, key)
+  if (!object) {
+    if (!await recognizedLegacy(client, key)) throw new ObjectIntegrityError()
+    return { ...await fetchObject(key, range), identity: undefined }
+  }
+  await checkPhysical(object, proof)
+  return { ...await readPhysical(object, range), identity: object }
+}
+
+export async function fetchMediaFile(client: DatabaseClient, key: string, path: string, maximum: number, proof?: ObjectProof) {
+  const stored = await fetchMediaObject(client, key, undefined, proof)
+  await fetchFile(key, path, maximum, Promise.resolve(stored))
+  return stored.identity
+}
+
+export async function requireMatchingBytes(identity: ObjectIdentity | undefined, proof: ObjectProof, size: number, digest: string) {
+  if (size !== proof.tamanho) throw new ObjectIntegrityError()
+  if (digest !== proof.sha256) {
+    if (identity) await physicalMismatch(identity)
+    throw new ObjectIntegrityError()
+  }
 }
 
 async function verifyCandidate(object: ObjectIdentity) {
@@ -79,13 +138,8 @@ async function verifyCandidate(object: ObjectIdentity) {
   const dir = await mkdtemp(join(tmpdir(), 'ospapas-objeto-'))
   try {
     const path = join(dir, 'objeto')
-    const stored = await fetchObject(object.chave, undefined, object.versao_fisica)
-    if (stored.VersionId !== object.versao_fisica || stored.DeleteMarker || stored.ContentLength !== object.tamanho) {
-      await stored.Body?.transformToWebStream().cancel()
-      throw new ObjectIntegrityError()
-    }
-    await fetchFile(object.chave, path, object.tamanho, Promise.resolve(stored))
-    if (await hashFile(path) !== object.sha256) throw new ObjectIntegrityError()
+    await fetchFile(object.chave, path, object.tamanho, readPhysical(object))
+    if (await hashFile(path) !== object.sha256) await physicalMismatch(object)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
@@ -98,15 +152,31 @@ export async function verifyMediaIdentity(client: DatabaseClient, proof: ObjectP
   return object.id
 }
 
-export async function physicalProof(client: DatabaseClient, operation: 'objeto_midia' | 'arquivo_midia' | 'reaproveitar_midia' | 'incidente_midia',
+export async function physicalProof(client: DatabaseClient, operation: 'objeto_midia' | 'arquivo_midia' | 'reaproveitar_midia' | 'incidente_midia' | 'confirmar_objetos_midia',
   actor: number, ...args: unknown[]) {
   const { rows: [tx] } = await client.query<{ id: string }>('SELECT pg_current_xact_id()::text AS id')
   return securityProof([operation, tx.id, actor, ...args])
 }
 
-export async function recordObjectIncident(client: DatabaseClient, objectID: string) {
-  await client.query('SELECT public.poc_incidente_objeto_midia($1,$2)',
-    await physicalProof(client, 'incidente_midia', 0, objectID))
+async function recordObjectIncident(objectID: string) {
+  // Uma conexão separada evita perder a evidência num rollback ou esperar por uma vaga do pool que detectou a falha.
+  requireDirectConnection()
+  const { database, environment } = adminConfig()
+  const client = new pg.Client({ connectionString: database.href, connectionTimeoutMillis: 5_000 })
+  try {
+    await client.connect()
+    if (environment === 'dev') {
+      const { rows: [row] } = await client.query<{ identity: string }>(disposableDatabaseIdentityQuery)
+      assertDisposableDatabaseIdentity(database, row?.identity)
+    }
+    await client.query('BEGIN')
+    await assertOperational(client)
+    await client.query('SELECT public.poc_incidente_objeto_midia($1,$2)',
+      await physicalProof(client, 'incidente_midia', 0, objectID))
+    await client.query('COMMIT')
+  } finally {
+    await client.end()
+  }
 }
 
 export async function retainedMediaKey(client: DatabaseClient, key: string) {
@@ -135,6 +205,13 @@ export async function storeMediaFile(client: DatabaseClient, input: {
   try {
     const namespace = [environment, destination, bucket, scope, recipe, digest, proof.tamanho, mime]
     await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1, 502053))', [JSON.stringify(namespace)])
+    await client.query('SELECT pg_advisory_xact_lock(hashtextextended($1,502055))', [proof.chave])
+    const bound = await mediaIdentity(client, proof.chave)
+    if (bound) {
+      await checkPhysical(bound, proof)
+      await client.query('COMMIT')
+      return
+    }
     const compatible = operation === 'reconciliar' ? [] : (await client.query<ObjectIdentity>(`
       SELECT o.*, false AS incidente FROM midias_objetos o
       WHERE o.ambiente=$1 AND o.destino=$2 AND o.bucket=$3 AND o.regional_id IS NOT DISTINCT FROM $4::integer
@@ -150,7 +227,6 @@ export async function storeMediaFile(client: DatabaseClient, input: {
         break
       } catch (error) {
         if (!(error instanceof ObjectIntegrityError)) throw error
-        await recordObjectIncident(client, object.id)
       }
     }
     if (!existing && !observedVersion && file) {

@@ -632,3 +632,36 @@ test('a evolução da 04C.05.02 preserva mídias e bloqueia escritas diretas de 
     await Promise.all([restricted.end(), administrator.end()])
   }
 })
+
+test('migração de integridade reconhece somente referências legadas existentes e mantém o histórico', async () => {
+  const { runtime, migrator } = await fixture('upgrade_incidentes')
+  await applyLegacy(runtime, migrator, 16)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'incidentes-legados-')))
+  await query(run, `
+    INSERT INTO users(id,email,perfil,ativo) VALUES (81,'exemplo@example.invalid','geral',true);
+    INSERT INTO midias(id,uuid,arquivo,tipo,tamanho,operador,fase,mime,digest,origem)
+      VALUES (81,'11111111-2222-3333-4444-555555555555','histórica.webp','imagem',12,81,'pronta','image/webp',repeat('a',64),
+        'privado/originais/11111111-2222-3333-4444-555555555555');
+    INSERT INTO midias_versoes(id,midia_id,sequencia,arquivos,mime,largura,altura,confirmado_por,correlacao,origem_operacao)
+      SELECT '11111111-2222-3333-4444-555555555556', m.id,1,jsonb_build_object(
+        'origem',jsonb_build_object('chave',m.origem,'sha256',repeat('a',64),'tamanho',12),
+        'otimizado',jsonb_build_object('chave','privado/derivados/'||m.uuid||'/1/otimizado','sha256',repeat('b',64),'tamanho',12),
+        'miniatura',jsonb_build_object('chave','privado/derivados/'||m.uuid||'/1/miniatura','sha256',repeat('c',64),'tamanho',12)
+      ),m.mime,5,5,81,gen_random_uuid(),'reconciliar' FROM midias m WHERE m.id=81;
+  `)
+  const historic = await query(run, 'SELECT to_jsonb(v) FROM midias_versoes v WHERE midia_id=81')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, 'SELECT to_jsonb(v) FROM midias_versoes v WHERE midia_id=81'), historic)
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_objetos_legados WHERE midia_id=81'), '3')
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_objetos'), '0')
+  const { pg } = payload.db as unknown as PostgresAdapter
+  const restricted = new pg.Client({ connectionString: runtime.href })
+  await restricted.connect()
+  try {
+    await assert.rejects(restricted.query("INSERT INTO midias_objetos_legados VALUES (81,'chave posterior')"), { code: '42501' })
+    await assert.rejects(restricted.query("SELECT public.poc_confirmar_versao_midia(81,'reconciliar',0,'{}')"), { code: '42501' })
+  } finally {
+    await restricted.end()
+  }
+})

@@ -14,7 +14,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
 import { getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
@@ -415,58 +415,67 @@ test('Derivado ausente ou incompatível e perda de aprovação da capa impedem a
   await repeat(pending)
   await run('falhou')
   assert.equal((await storedJob(pending)).erro, 'autorizacao_midia_revogada')
-  const identity = await mediaIdentity(mediaPool(payload), dfCover.otimizado)
+  const unit = await write('regionais', geral, { nome: 'Sede para ensaio de integridade', tipo: 'regional', slug: 'pub-incidente-fisico' })
+  const pixels = await sharp({ create: { width: 35, height: 29, channels: 3, background: 'firebrick' } }).png().toBuffer()
+  const candidate = await asset(geral, 'imagem', pixels, unit.id)
+  await expect(await api(`midias/${candidate.uuid}/publicar`, geral, 'POST', { alt: 'Capa para o ensaio de integridade' }), 200)
+  const selection = await write(`regionais/${unit.id}`, geral, { sobre: 'Descrição fictícia', capaMidia: candidate.id }, true)
+  const confirmed = await enqueue(publication(selected('sedes', selection)))
+  const pool = mediaPool(payload)
+  const identity = await mediaIdentity(pool, candidate.otimizado)
   assert.ok(identity)
-  const saved = await fixtureMediaFile(mediaPool(payload), dfCover.otimizado)
+  const saved = await fixtureMediaFile(pool, candidate.otimizado)
   const backup = join(dir, 'backup.webp')
+  const corrupted = join(dir, 'corrompido.webp')
   await writeFile(backup, Buffer.from(await saved.Body!.transformToByteArray()))
+  await writeFile(corrupted, Buffer.from('bytes diferentes da versão confirmada'))
   const { client: privateStorage, bucket: privateBucket } = storage()
   const removeVersion = (VersionId?: string) => privateStorage.send(new DeleteObjectCommand({
     Bucket: privateBucket, Key: identity.chave, VersionId,
   }))
-  const deleted = await removeVersion()
-  assert.ok(deleted.DeleteMarker && deleted.VersionId)
-  const confirmed = await enqueue(publication(selected('sedes', dfUnit)), df)
-  await run('falhou')
-  assert.equal((await storedJob(confirmed)).erro, 'midia_ausente')
-  assert.deepEqual(await metadata(), afterApproval)
-  const active = await load()
-  assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
-  const corrupted = join(dir, 'corrompido.webp')
-  await writeFile(corrupted, Buffer.from('bytes diferentes da versão confirmada'))
-  const changed = await storeFile(identity.chave, corrupted, 'image/webp')
-  assert.ok(changed.VersionId)
-  await repeat(confirmed)
-  await run('falhou')
+
+  const versions: string[] = []
+  const retainID = (id?: string) => { assert.ok(id); versions.push(id) }
+  const result = await publishOnce(payload, 'dev', { beforeActivate: async () => {
+    retainID((await removeVersion()).VersionId)
+    retainID((await storeFile(identity.chave, corrupted, 'image/webp')).VersionId)
+  } })
+  assert.equal(result?.status, 'falhou')
   assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
   assert.deepEqual(await metadata(), afterApproval)
-  const secondMarker = await removeVersion()
+  assert.equal(await mediaIdentity(pool, candidate.otimizado).then(o => o.incidente), true)
+
+  retainID((await removeVersion()).VersionId)
   const replaced = await storeFile(identity.chave, backup, 'image/webp')
-  assert.ok(replaced.VersionId && secondMarker.VersionId)
+  retainID(replaced.VersionId)
   assert.notEqual(replaced.VersionId, identity.versao_fisica)
   await repeat(confirmed)
   await run('falhou')
-  assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
   assert.deepEqual(await metadata(), afterApproval)
+  for (const version of versions.reverse()) await removeVersion(version)
+  assert.equal((await privateStorage.send(new HeadObjectCommand({ Bucket: privateBucket, Key: identity.chave }))).VersionId,
+    identity.versao_fisica)
   assert.deepEqual(Buffer.from(await (await fetchObject(identity.chave, undefined, identity.versao_fisica))
     .Body!.transformToByteArray()), await readFile(backup))
-  // Repor o histórico original da fixture pelo ID de cada versão, preservando o objeto fixado.
-  for (const version of [replaced.VersionId, secondMarker.VersionId, changed.VersionId, deleted.VersionId]) {
-    await removeVersion(version)
-  }
   await repeat(confirmed)
-  let marker: string | undefined
-  try {
-    const refused = await publishOnce(payload, 'dev', { beforeActivate: async () => { marker = (await removeVersion()).VersionId } })
-    assert.ok(marker)
-    assert.equal(refused?.status, 'falhou')
-    assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
-    assert.deepEqual(await metadata(), afterApproval)
-  } finally {
-    if (marker) await removeVersion(marker)
-  }
-  await repeat(confirmed)
-  await run()
+  await run('falhou')
+  assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
+  await expect(await api(`midias/${candidate.uuid}/arquivo/otimizado`, geral), 404)
+  assert.deepEqual(await metadata(), afterApproval)
+  assert.equal(Number((await pool.query('SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id=$1', [identity.id])).rows[0].count), 1)
+  const active = await load()
+  assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
+
+  const missingPixels = await sharp({ create: { width: 41, height: 33, channels: 3, background: 'ivory' } }).png().toBuffer()
+  const unavailable = await asset(geral, 'imagem', missingPixels, unit.id)
+  await expect(await api(`midias/${unavailable.uuid}/publicar`, geral, 'POST', { alt: 'Capa ausente no ensaio' }), 200)
+  const otherSelection = await write(`regionais/${unit.id}`, geral, { capaMidia: unavailable.id }, true)
+  const missingJob = await enqueue(publication(selected('sedes', otherSelection)))
+  const missingIdentity = await mediaIdentity(pool, unavailable.otimizado)
+  await privateStorage.send(new DeleteObjectCommand({ Bucket: privateBucket, Key: missingIdentity.chave }))
+  await run('falhou')
+  assert.equal((await storedJob(missingJob)).erro, 'midia_ausente')
+  assert.deepEqual(await metadata(), afterApproval)
 })
 
 test('CAS rejeita ETag divergente e jobs antigos não substituem uma release mais nova', async () => {

@@ -1,4 +1,4 @@
-import { checkPhysical, mediaIdentity, ObjectIntegrityError } from '../media/objects.ts'
+import { revalidateObjects, ObjectIntegrityError } from '../media/objects.ts'
 import type { DatabaseClient } from '../security/database.ts'
 import { securityProof } from '../security/database-proof.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'
@@ -107,7 +107,7 @@ async function blockers(client: DatabaseClient) {
 }
 
 const states = (scopes: Scope[], ref: Reference) => scopes.map(scope => applies(scope, ref))
-export async function snapshotMediaIssue(client: DatabaseClient, release: ReleaseMedia) {
+export async function snapshotMediaIssue(client: DatabaseClient, release: ReleaseMedia, lock = false) {
   const scopes = (await blockers(client)).map(row => row.scope)
   const all = references(release)
   if (all.some(ref => states(scopes, ref).includes('revogada'))) return 'conteudo_revogado'
@@ -116,15 +116,8 @@ export async function snapshotMediaIssue(client: DatabaseClient, release: Releas
   const { rows } = await client.query<{ arquivos: import('../media/versions.ts').MediaFiles }>(`
     SELECT arquivos FROM midias_versoes WHERE id=ANY($1::uuid[])
   `, [versions])
-  const checks = new Map(rows.flatMap(row => Object.values(row.arquivos)).map(proof => [proof.chave, proof]))
   try {
-    const identities = new Set<string>()
-    for (const proof of checks.values()) {
-      const identity = await mediaIdentity(client, proof.chave)
-      if (!identity || identities.has(identity.id)) continue
-      await checkPhysical(identity, proof)
-      identities.add(identity.id)
-    }
+    await revalidateObjects(client, rows.flatMap(row => Object.values(row.arquivos)), { legacy: true, lock })
   } catch (error) {
     if (error instanceof ObjectIntegrityError) return 'midia_invalida'
     throw error

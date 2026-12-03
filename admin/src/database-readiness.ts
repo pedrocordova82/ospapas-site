@@ -28,7 +28,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           'eventos', 'diretoria', 'patentes', 'categorias_atividades', 'tipos_filantropia',
           'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'midias_versoes', 'midias_vigentes', 'midias_utilizacoes', 'midias_autorizacoes', 'midias_revogacoes',
           'midias_revogacoes_evidencias', 'midias_retomadas', 'midias_objetos', 'midias_objetos_vinculos',
-          'midias_objetos_incidentes', 'midias_arquivamentos', 'midias_reaproveitamentos', 'midias_cota_exp', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'midias_objetos_incidentes', 'midias_objetos_legados', 'midias_arquivamentos', 'midias_reaproveitamentos', 'midias_cota_exp', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
@@ -70,6 +70,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_objetos', 'tamanho', 'integer', true), ('midias_objetos', 'ambiente', 'text', true),
           ('midias_objetos', 'destino', 'text', true), ('midias_objetos', 'bucket', 'text', true),
           ('midias_objetos', 'chave', 'text', true), ('midias_objetos', 'receita', 'text', true),
+          ('midias_objetos_legados', 'midia_id', 'integer', true),
+          ('midias_objetos_legados', 'chave_logica', 'text', true),
           ('midias_objetos_vinculos', 'objeto_id', 'uuid', true),
           ('midias_reaproveitamentos', 'membro_id', 'integer', true),
           ('midias_reaproveitamentos', 'versao_regional', 'uuid', true),
@@ -121,6 +123,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_versoes', 'midias_versao_objetos', 'poc_validar_objetos_da_versao', 7, NULL),
           ('midias_objetos', 'midias_objeto_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
           ('midias_objetos_vinculos', 'midias_objeto_vinculo_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
+          ('midias_objetos_legados', 'midias_objeto_legado_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
           ('midias_objetos_incidentes', 'midias_objeto_incidente_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
           ('midias_reaproveitamentos', 'midias_reaproveitamento_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
           ('regionais', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'capa_midia_id'),
@@ -219,6 +222,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_objetos', 'midias_objetos_ambiente_destino_bucket_chave_versao_fisica_key',
             'UNIQUE (ambiente, destino, bucket, chave, versao_fisica)', NULL),
           ('midias_objetos_vinculos', 'midias_objetos_vinculos_objeto_id_fkey', 'FOREIGN KEY (objeto_id) REFERENCES midias_objetos(id)', 'midias_objetos'),
+          ('midias_objetos_legados', 'midias_objetos_legados_pkey', 'PRIMARY KEY (chave_logica)', NULL),
+          ('midias_objetos_legados', 'midias_objetos_legados_midia_id_fkey', 'FOREIGN KEY (midia_id) REFERENCES midias(id)', 'midias'),
           ('midias_objetos_vinculos', 'midias_objetos_vinculos_pkey', 'PRIMARY KEY (chave_logica)', NULL),
           ('midias_reaproveitamentos', 'midias_reaproveitamentos_membro_id_fkey',
             'FOREIGN KEY (membro_id) REFERENCES membros(id)', 'membros'),
@@ -275,21 +280,23 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           AND pg_get_expr(i.indpred, i.indrelid) = '(estado = ''pendente''::text)'
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
-          ('poc_validar_objetos_da_versao()', 'd19ffc02f5020e84d304d72c134c2b7177de7a382b5818f7c385b929e4d3fe85'),
+          ('poc_versao_midia_em_incidente(uuid)', 'd318b334901fc983329633cadb56ff0cfd7f69c2527be39f879f43a7ec32bddd'),
+          ('poc_confirmar_midia_fisica(text,text)', '4e6aa12a35e83c81f05993ff39db6f4bc0455190ff163796f545fd5b7ec05c20'),
+          ('poc_validar_objetos_da_versao()', '906a499364b93f680cdb163b45b9047a8a7cdeb070ec08c8bfd175464c4aa71d'),
           ('poc_arquivar_midia(text,text)', 'e7d648b14500a6ebc08ac87527d33ab49c66400267d6e5bf089a3a56d7b53d77'),
           ('poc_fronteira_objeto_midia()', '6f48de728f5a42e363ada872465724af3515951a31bec1a5fa582b7260033a43'),
-          ('poc_incidente_objeto_midia(text,text)', '0c7374c22f9b977751242b0d937078cce97b146bd2733f31f4b127d747c1904b'),
-          ('poc_origem_midia_impedida(uuid)', 'c89cb9dfbcf4468dbd1844be14b1046bec266cc8557dc1e031439a0689d88c4e'),
+          ('poc_incidente_objeto_midia(text,text)', '0e5681e470d1440d46fc743201d4a24feb72936cf32047e44e24650064114c05'),
+          ('poc_origem_midia_impedida(uuid)', 'a37fd7ff4c909e8112c8a657da13c37950ad8c80613be7e6386472b7ddbdaea5'),
           ('poc_proteger_atribuicao_midia()', '352a4a4dbeaac429e6b810168ebf65ac9bb43d4bdff3a88c18b2f4cf9bf7d0ad'),
-          ('poc_reaproveitar_midia(text,text)', '4a02fd0de9744926284e2a8022706c66ffc3a3602d33793f2bc503c19c328f3d'),
-          ('poc_vincular_objeto_midia(text,text)', '816d7c9059e7634931cf017e544dcbf210393b78a52d759cabdbfba5eadb0352'),
+          ('poc_reaproveitar_midia(text,text)', '26f97036ed1803f98574af0199617927a8473cbce66d4d78a6ab1e32b5418d01'),
+          ('poc_vincular_objeto_midia(text,text)', '1889a2467a74999961e8f406803db83f383d6fb3640bbe4d30c71d61ca12f6db'),
           ('poc_exportar_autorizacoes_midia(text,text)', '8dc4763fb5fa0e75af735a645cb0a3c5427a09329769a5fbcb05349f033f907a'),
           ('poc_retomar_revogacao_midia(text,text)', 'de51790656d7cffdcff9279dddf00842b213d37c3f5ca78dfc49abd7ea5ed69e'),
           ('poc_lock_backup()', 'ffcecfb91dcbd7c54987895b9f5eb8ca1467eb6bf40507f60aeb9beab4e46ef3'),
           ('poc_sincronizar_uso_midia(text,integer)', '3cbf073c6ee9ad09355c14d6454349d86e569f31406c059f2e3ed3ca61cfef4f'),
           ('poc_atualizar_uso_midia()', '9009b39272cf6f6703823f0a13cc6457f5b49b873635e2d31aa81ed0a0711b0e'),
           ('poc_uso_midia_impedido(uuid,uuid,uuid,uuid,uuid,text,integer,text,timestamptz)', '98383cad4db4d0a79d118e726adc9b78895f646e26a8e037acb126fb2066f72e'),
-          ('poc_estado_uso_midia(uuid,text)', '78e64a3f363ac6a8cb6b47d43cfdea2933b1af8ef18830ea8d5bb350efe13bbf'),
+          ('poc_estado_uso_midia(uuid,text)', 'd88578fa964e6f4b8e15313408b7a2d6118895df5e2a2f9d0c3bd84e0cf59810'),
           ('poc_autorizar_uso_midia(text,text)', '6882c4b912e6075b47d6aefba1be545c500303ce1e2d839c197edc73a8012507'),
           ('poc_registrar_revogacao_midia(text,text)', '1e36db4203a00b5325b2f4bad783c734e2797087c2a4bfdd8cafc2c82fe3ac6b'),
           ('poc_revogacao_para_diario(text,text)', '686a643ea584d71001b9d900d9b9574f20454881523f31618811a82461428eb4'),
@@ -331,6 +338,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
       ) AND NOT EXISTS (
         SELECT FROM (VALUES ('poc_sincronizar_uso_midia(text,integer)',true),('poc_atualizar_uso_midia()',false),
           ('poc_uso_midia_impedido(uuid,uuid,uuid,uuid,uuid,text,integer,text,timestamptz)',true),
+          ('poc_versao_midia_em_incidente(uuid)',true),
+          ('poc_confirmar_midia_fisica(text,text)',true),
           ('poc_validar_objetos_da_versao()',false),
           ('poc_arquivar_midia(text,text)',true),
           ('poc_fronteira_objeto_midia()',false),
@@ -355,11 +364,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
       ) AND EXISTS (
         SELECT FROM pg_catalog.pg_proc p
         WHERE p.oid = to_regprocedure('public.poc_confirmar_versao_midia(integer,text,bigint,jsonb)')
-          AND has_function_privilege(session_user, p.oid, 'EXECUTE')
+          AND NOT has_function_privilege(session_user, p.oid, 'EXECUTE')
           AND NOT EXISTS (
             SELECT FROM aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) acl
             WHERE acl.grantee <> p.proowner
-              AND (acl.grantee <> 'ospapas_runtime'::regrole OR acl.is_grantable)
           )
       ) AND NOT EXISTS (
         SELECT FROM (VALUES
@@ -419,7 +427,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         OR has_any_column_privilege(r.oid, 'public.midias_versoes', 'INSERT, UPDATE')
         OR EXISTS (SELECT FROM unnest(ARRAY['midias_utilizacoes','midias_autorizacoes',
           'midias_revogacoes','midias_revogacoes_evidencias','midias_retomadas',
-          'midias_objetos','midias_objetos_vinculos','midias_objetos_incidentes',
+          'midias_objetos','midias_objetos_vinculos','midias_objetos_incidentes','midias_objetos_legados',
           'midias_arquivamentos','midias_reaproveitamentos']) AS name
           WHERE has_table_privilege(r.oid,'public.' || name,'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
             OR has_any_column_privilege(r.oid,'public.' || name,'INSERT, UPDATE'))

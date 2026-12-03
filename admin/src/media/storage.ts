@@ -2,7 +2,7 @@ import { createReadStream, createWriteStream } from 'node:fs'
 import { stat } from 'node:fs/promises'
 import { Transform } from 'node:stream'
 import { pipeline } from 'node:stream/promises'
-import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadObjectCommand, PutBucketVersioningCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { CreateBucketCommand, DeleteObjectCommand, GetObjectCommand, HeadBucketCommand, HeadObjectCommand, PutBucketVersioningCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 
 import { localStorageEndpoint, requireExperimentalEnvironment } from '../config.ts'
 
@@ -49,6 +49,11 @@ export async function storeFile(key: string, file: string, type: string) {
 export async function removeObject(key: string, version: string) {
   const { client, bucket } = storage()
   await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: key, VersionId: version }), { abortSignal: AbortSignal.timeout(15_000) })
+}
+
+export function checkStorageBucket() {
+  const { client, bucket } = storage()
+  return client.send(new HeadBucketCommand({ Bucket: bucket }), { abortSignal: AbortSignal.timeout(15_000) })
 }
 
 export function headObject(key: string) {

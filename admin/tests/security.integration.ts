@@ -61,6 +61,7 @@ let cover: { id: number; uuid: string }
 let agenda: Doc
 let recovery: Awaited<ReturnType<typeof backup>>
 let archivedRelease: string
+let lateIncident: string
 
 async function readyAsset(tipo: 'imagem' | 'video', bytes: Buffer, operator = regional) {
   const asset = await json<{ id: number; uuid: string }>(api('midias/reserva', operator, 'POST', {
@@ -480,6 +481,10 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
   const { rows: [origin] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [cover.id])
   const pinned = await mediaIdentity(pool, origin.otimizado)
   assert.ok(pinned)
+  const independent = await readyAsset('imagem', await sharp({
+    create: { width: 57, height: 43, channels: 3, background: 'coral' },
+  }).png().toBuffer())
+  const { rows: [independentRow] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [independent.id])
   const privateStore = storage()
   const marker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave }))
   assert.ok(marker.VersionId)
@@ -489,6 +494,13 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave, VersionId: marker.VersionId }))
   }
   assert.ok(recovery.dumpBytes > 0 && recovery.objects >= 16)
+  const late = await mediaIdentity(pool, independentRow.otimizado)
+  assert.ok(late)
+  lateIncident = late.id
+  const lateMarker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: late.chave }))
+  assert.ok(lateMarker.VersionId)
+  await expect(await api(`midias/${independent.uuid}/arquivo/otimizado`, regional), 404)
+  assert.equal((await mediaIdentity(pool, independentRow.otimizado)).incidente, true)
   const recoveryStore = new RecoveryStorage('dev')
   try {
     const ciphertext = await recoveryStore.client.send(new GetObjectCommand({
@@ -633,7 +645,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       'published', (SELECT count(*) FROM publicacoes WHERE estado = 'publicado' AND release = '${archivedRelease}')
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
-      restored.versions >= 1 && restored.media === 5 && restored.mediaVersions === 5 && restored.audit >= 2 && restored.published === 1)
+      restored.versions >= 1 && restored.media === 6 && restored.mediaVersions === 6 && restored.audit >= 2 && restored.published === 1)
     assert.ok(Number(await query(runSQL, 'SELECT count(*) FROM midias_autorizacoes')) >= 2)
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_revogacoes_evidencias')).rows.length, 0)
     const recoveredUse = JSON.parse(await query(runSQL, `
@@ -647,6 +659,8 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       AND registro='${revocation.release}' AND correlacao='${auditResume.correlacao}'`)
     assert.equal(recoveredAuthor, String(auditResume.responsavel))
     assert.equal(restored.locked, true)
+    assert.equal(result.reconciliacaoIncidentes, 'revisao_obrigatoria')
+    assert.equal(await query(runSQL, `SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id='${lateIncident}'`), '1')
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)
     assert.equal(await query(runSQL, `SELECT ativo FROM users WHERE id = ${author.id}`), 't')

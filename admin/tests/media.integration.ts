@@ -1,5 +1,5 @@
 import { fixtureMediaFile } from './media-fixture.ts'
-import { mediaIdentity } from '../src/media/objects.ts'
+import { fetchMediaObject, mediaIdentity } from '../src/media/objects.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import assert from 'node:assert/strict'
@@ -21,7 +21,7 @@ import { closeStorage, fetchObject, storage, storeFile } from '../src/media/stor
 import { confirmVersion, workerAudit, type MediaFiles } from '../src/media/versions.ts'
 import { securityProof } from '../src/security/database-proof.ts'
 import { workOnce } from '../src/media/worker.ts'
-import { DeleteObjectCommand, type PutObjectCommandInput } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, HeadObjectCommand, PutBucketVersioningCommand, type PutObjectCommandInput } from '@aws-sdk/client-s3'
 
 type Doc = { id: number; [field: string]: unknown }
 type Session = { token: string }
@@ -644,7 +644,20 @@ test('conciliação legada exige objetos verificáveis e não duplica a versão'
   const { width, height } = await sharp(png).resize(32, 32).webp().toFile(source)
   const optimized = `privado/derivados/${asset.uuid}/1/otimizado`
   const thumbnail = `privado/derivados/${asset.uuid}/1/miniatura`
-  await storeFile(optimized, source, 'image/webp')
+  const { client: objectStore, bucket } = storage()
+  await objectStore.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: 'Suspended' } }))
+  try {
+    const old = await storeFile(optimized, source, 'image/webp')
+    assert.ok(!old.VersionId || old.VersionId === 'null')
+  } finally {
+    await objectStore.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: 'Enabled' } }))
+  }
+  const owner = await connectFixture(payload, 'DATABASE_MIGRATION_URL')
+  try {
+    await owner.query('INSERT INTO midias_objetos_legados VALUES ($1,$2),($1,$3)', [asset.id, optimized, thumbnail])
+  } finally {
+    await owner.end()
+  }
   await pool.query(`UPDATE midias SET fase='pronta',otimizado=$2,miniatura=$3,largura=$4,altura=$5,tentativa=1 WHERE id=$1`,
     [asset.id, optimized, thumbnail, width, height])
   const path = `midias/${asset.uuid}/reconciliar-versao`
@@ -664,12 +677,24 @@ test('conciliação legada exige objetos verificáveis e não duplica a versão'
   assert.equal(versioned.headers.get('X-Identidade-Fisica'), 'legada')
   await versioned.arrayBuffer()
   await status(await api(`midias/${asset.uuid}/reconciliar-objetos`, df, 'POST'), [403])
-  assert.deepEqual(await json(await api(`midias/${asset.uuid}/reconciliar-objetos`, geral, 'POST')), { objetosConfirmados: 3 })
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [asset.id])
+  await workOnce(payload)
+  assert.notEqual((await persisted(asset)).versao_atual, confirmed.versaoAtual)
+  assert.equal(await mediaIdentity(pool, optimized), undefined)
+  const reconcile = () => api(`midias/${asset.uuid}/reconciliar-objetos`, geral, 'POST', { versao: confirmed.versaoAtual })
+  assert.deepEqual(await json(await reconcile()), { objetosConfirmados: 3 })
+  const historical = await mediaIdentity(pool, optimized)
+  assert.ok(historical && historical.chave !== optimized && historical.versao_fisica !== 'null')
+  const raw = await fetchObject(optimized)
+  assert.ok(!raw.VersionId || raw.VersionId === 'null')
+  assert.deepEqual(Buffer.from(await raw.Body!.transformToByteArray()), await readFile(source))
+  assert.deepEqual(await json(await reconcile()), { objetosConfirmados: 3 })
+  assert.equal((await mediaIdentity(pool, optimized)).id, historical.id)
   const reconciled = await status(await download(asset, df), [200])
   assert.equal(reconciled.headers.get('X-Identidade-Fisica'), 'fixada')
   await reconciled.arrayBuffer()
   const { rows } = await pool.query('SELECT sequencia, origem_operacao FROM midias_versoes WHERE midia_id=$1', [asset.id])
-  assert.deepEqual(rows, [{ sequencia: 1, origem_operacao: 'reconciliar' }])
+  assert.deepEqual(rows.sort((a,b) => a.sequencia-b.sequencia), [{ sequencia: 1, origem_operacao: 'reconciliar' }, { sequencia: 2, origem_operacao: 'processar' }])
   await status(await api(path, geral, 'POST'), [409])
   await status(await api(`midias/${asset.uuid}/publicar`, df, 'POST', { alt: 'Imagem legada de teste' }), [200])
 })
@@ -827,7 +852,9 @@ test('confirmação SQL restringe tentativa, reutilização exata, autoridade e 
   const poster = { ...previous.arquivos.poster, chave: `privado/derivados/${movie.uuid}/${attempt}/poster` }
   const posterFile = join(dir, 'poster-confirmacao.webp')
   await writeFile(posterFile, Buffer.from(await (await fixtureMediaFile(mediaPool(payload), movie.poster)).Body!.transformToByteArray()))
-  await storeFile(poster.chave, posterFile, 'image/webp')
+  const stored = await storeFile(poster.chave, posterFile, 'image/webp')
+  assert.ok(stored.VersionId)
+  const { bucket, destination } = storage()
   const args = { largura: Number(movie.largura), altura: Number(movie.altura), duracao: Number(previous.duracao),
     tentativa: attempt, arquivos: { ...previous.arquivos, poster, miniatura: poster } }
 
@@ -876,9 +903,21 @@ test('confirmação SQL restringe tentativa, reutilização exata, autoridade e 
     await workerAudit(client, current.operador_processamento, 'hml')
     assert.equal(await confirmVersion(client, current, 'processar', args), null)
     await client.query('ROLLBACK TO SAVEPOINT antes_intencao')
-    const confirmed = await confirmVersion(client, current, 'processar', args)
+    assert.equal(await confirmVersion(client, current, 'processar', args), null, 'Derivado sem vínculo físico é recusado.')
+    await client.query('ROLLBACK')
+    await owner.query(`
+      WITH objeto AS (
+        INSERT INTO midias_objetos(regional_id,ambiente,destino,bucket,chave,versao_fisica,sha256,tamanho,mime,receita,origem)
+        VALUES ($1,'dev',$2,$3,$4,$5,$6,$7,'image/webp','video:poster:v1',$8) RETURNING id
+      )
+      INSERT INTO midias_objetos_vinculos SELECT $4,$8,id FROM objeto
+    `, [dfUnit.id, destination, bucket, poster.chave, stored.VersionId, poster.sha256, poster.tamanho, movie.id])
+    await client.query('BEGIN')
+    const authorized = await schedule(0)
+    await workerAudit(client, authorized.operador_processamento, 'dev')
+    const confirmed = await confirmVersion(client, authorized, 'processar', args)
     assert.ok(confirmed)
-    assert.equal(await confirmVersion(client, current, 'processar', args), null)
+    assert.equal(await confirmVersion(client, authorized, 'processar', args), null)
     const { rows } = await client.query('SELECT sequencia,anterior,arquivos FROM midias_versoes WHERE id=$1', [confirmed])
     assert.deepEqual(rows, [{ sequencia: 2, anterior: movie.versao_atual, arquivos: args.arquivos }])
     await client.query('COMMIT')
@@ -972,7 +1011,62 @@ test('reaproveitamento nacional e arquivamento preservam fotografia independente
   await write(`membros/${member.id}`, geral, { regional: rjUnit.id }, true)
   assert.equal((await json<Doc>(await api(`diretoria/${director.id}?depth=0`, geral))).capaMidia, result.id)
   assert.equal((await persisted(national)).alt, 'Retrato nacional em teste')
+  await status(await api(`midias/${result.uuid}/repetir`, geral, 'POST'), [409])
+  const owner = await connectFixture(payload, 'DATABASE_MIGRATION_URL')
+  try {
+    await assert.rejects(owner.query(`
+      INSERT INTO midias_versoes(midia_id,sequencia,anterior,arquivos,mime,largura,altura,confirmado_por,correlacao,origem_operacao)
+      SELECT midia_id,sequencia+1,id,arquivos,mime,largura,altura,confirmado_por,gen_random_uuid(),'reconciliar'
+      FROM midias_versoes WHERE id=$1
+    `, [result.versao_atual]), /referência nacional conserva sua versão de origem/i)
+  } finally {
+    await owner.end()
+  }
   await assert.rejects(pool.query('DELETE FROM midias_objetos_vinculos WHERE midia_id=$1', [photo.id]), { code: '42501' })
   await status(await api(`midias/${photo.uuid}/desarquivar`, df, 'POST'), [200])
   assert.deepEqual(await json(await api(`midias/${photo.uuid}/arquivamento`, df)), { arquivada: false })
+})
+
+
+test('incidente tardio impede confirmação, conserva a versão anterior e atinge os vínculos compartilhados', async () => {
+  const pool = mediaPool(payload)
+  const bytes = await sharp({ create: { width: 43, height: 32, channels: 3, background: 'lavender' } }).png().toBuffer()
+  const first = await ready(df, 'original-anterior.png', bytes)
+  const sibling = await ready(df2, 'objeto-compartilhado.png', bytes)
+  const version = first.versao_atual
+  const shared = await mediaIdentity(pool, sibling.otimizado)
+  assert.ok(shared)
+  const { client, bucket } = storage()
+  const noIncident = async () => Number((await pool.query('SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id=$1', [shared.id])).rows[0].count)
+  client.middlewareStack.add((next, context) => async args => {
+    if (context.commandName === 'HeadObjectCommand' && (args.input as { Key?: string }).Key === shared.chave) {
+      throw Object.assign(new Error('Tempo de resposta fictício esgotado'), { name: 'TimeoutError' })
+    }
+    return next(args)
+  }, { step: 'initialize', name: 'timeoutObjeto' })
+  try {
+    await assert.rejects(fetchMediaObject(pool, sibling.otimizado), { name: 'TimeoutError' })
+    assert.equal(await noIncident(), 0)
+  } finally {
+    client.middlewareStack.remove('timeoutObjeto')
+  }
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [first.id])
+  let removed: string | undefined
+  try {
+    await workOnce(payload, async () => {
+      const current = await persisted(first)
+      const ref = await mediaIdentity(pool, `privado/derivados/${first.uuid}/${current.tentativa}/otimizado`)
+      assert.equal(ref.id, shared.id)
+      removed = (await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: ref.chave }))).VersionId
+      assert.ok(removed)
+    })
+  } finally {
+    if (removed) await client.send(new DeleteObjectCommand({ Bucket: bucket, Key: shared.chave, VersionId: removed }))
+  }
+  assert.equal((await persisted(first)).versao_atual, version)
+  assert.equal((await persisted(first)).fase, 'falhou')
+  assert.equal(await noIncident(), 1)
+  assert.equal((await client.send(new HeadObjectCommand({ Bucket: bucket, Key: shared.chave }))).VersionId, shared.versao_fisica)
+  await status(await download(sibling, df2), [404])
+  await status(await download(sibling, df2, 'miniatura'), [200])
 })

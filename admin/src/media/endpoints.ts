@@ -2,6 +2,7 @@ import { assertOperational, requireDirectConnection, session, type DatabaseClien
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
+import { tmpdir } from 'node:os'
 import { APIError, type Endpoint, type PayloadRequest } from 'payload'
 import { actor, deny, relationID, rejectNested } from '../access/policies.ts'
 import { sql } from '@payloadcms/db-postgres'
@@ -9,9 +10,9 @@ import { grantUse, useID } from './uses.ts'
 import { eligiblePoster, validAlt } from './approval.ts'
 import { detectMedia, receiveBody } from './ingest.ts'
 import { limits, mediaPool, originalKey, reservation, temporaryRoot, type Media } from './model.ts'
-import { confirmVersion, legacyFiles, verifyStoredFiles, type FileProof, type MediaFiles } from './versions.ts'
-import { checkMediaObject, fetchMediaObject, mediaIdentity, physicalProof, storeMediaFile, verifyMediaIdentity } from './objects.ts'
-import { headObject } from './storage.ts'
+import { confirmVersion, legacyFiles, verifyFile, type FileProof, type MediaFiles } from './versions.ts'
+import { checkMediaObject, fetchMediaFile, fetchMediaObject, physicalProof, revalidateObjects, storeMediaFile, verifyMediaIdentity } from './objects.ts'
+import { headObject, storage } from './storage.ts'
 import { auditContext, checkUnit, lockOperator } from '../security/controls.ts'
 import { publicationEnvironment } from '../publication/store.ts'
 import { processingAuthority } from './authorization.ts'
@@ -233,22 +234,20 @@ const publish: Endpoint['handler'] = async req => {
     const version = current && await confirmedAsset(client, Number(doc.id))
     if (!current || !version) throw new APIError('A aprovação exige mídia pronta com versão confirmada.', 409)
 
-    const { rows: [{ impedida }] } = await client.query(`
-      SELECT public.poc_uso_midia_impedido(NULL,m.uuid::uuid,v.id,p.uuid::uuid,v.poster_versao_id,NULL,NULL,NULL,NULL) AS impedida
+    const { rows: [{ impedida, incidente }] } = await client.query(`
+      SELECT public.poc_uso_midia_impedido(NULL,m.uuid::uuid,v.id,p.uuid::uuid,v.poster_versao_id,NULL,NULL,NULL,NULL) AS impedida,
+        public.poc_versao_midia_em_incidente(v.id) OR public.poc_versao_midia_em_incidente(v.poster_versao_id) AS incidente
       FROM midias m JOIN midias_vigentes v ON v.midia_id=m.id LEFT JOIN midias p ON p.id=v.poster_midia_id
       WHERE m.id=$1
     `, [doc.id])
-    try {
-      for (const proof of Object.values(version.arquivos)) await checkMediaObject(client, proof)
-    } catch {
-      throw new APIError('Objetos da versão indisponíveis ou incompatíveis.', 409)
-    }
+    if (incidente) throw new APIError('Objetos da versão indisponíveis ou incompatíveis.', 409)
     if (impedida) throw new APIError('A mídia está sob revogação de segurança.', 409)
 
     const alt = typeof value === 'string' ? value.trim() : current.alt ?? ''
     if (current.tipo === 'imagem' && !validAlt(alt)) {
       throw new APIError('Informe um texto alternativo descritivo.', 400)
     }
+    let posterFiles: MediaFiles | undefined
     if (current.tipo === 'video' && current.posterior !== null) {
       const { rows: [image] } = await client.query<Record<string, unknown>>(`
         SELECT tipo,fase,regional_id AS regional,digest,otimizado,publicado,alt FROM midias
@@ -259,7 +258,9 @@ const publish: Endpoint['handler'] = async req => {
       if (!eligiblePoster(image, regional, true) || !poster || poster.id !== version.poster_versao_id) {
         throw new APIError('O pôster personalizado deve ser uma imagem validada e publicada do mesmo âmbito, com texto alternativo.', 409)
       }
+      posterFiles = poster.arquivos
     }
+    await verifyVersionObjects(client, [version.arquivos, posterFiles], { legacy: true, lock: true })
     await client.query(`
       UPDATE midias SET publicado = true, alt = $2, updated_at = now() WHERE id = $1
     `, [doc.id, alt])
@@ -280,9 +281,10 @@ async function confirmedAsset(client: DatabaseClient, id: number) {
   return version
 }
 
-async function verifyVersionObjects(client: DatabaseClient, files: MediaFiles) {
+async function verifyVersionObjects(client: DatabaseClient, files: (MediaFiles | undefined)[],
+  options?: { legacy?: boolean; lock?: boolean }) {
   try {
-    await verifyStoredFiles(client, files)
+    await revalidateObjects(client, files.flatMap(file => file ? Object.values(file) : []), options)
   } catch {
     throw new APIError('Objetos da versão indisponíveis ou incompatíveis.', 409)
   }
@@ -311,10 +313,10 @@ const reconcileVersion: Endpoint['handler'] = async req => {
   } catch {
     throw new APIError('Integridade dos objetos legados não confirmada.', 409)
   }
-  if (image) await verifyVersionObjects(pool, image.arquivos)
   let version: string | null = null
   await processingChange(req, async client => {
     await auditContext(client, req)
+    await verifyVersionObjects(client, [files, image?.arquivos], { legacy: true })
     version = await confirmVersion(client, row, 'reconciliar', {
       arquivos: files, largura: row.largura, altura: row.altura, duracao: row.duracao,
       posterior: custom, posterVersao: image?.id,
@@ -328,21 +330,43 @@ const reconcileObjects: Endpoint['handler'] = async req => {
   const doc = await scopedMedia(req)
   const user = actor(req)!
   if (user.perfil !== 'geral') deny()
-  await body(req, [])
+  const { versao } = await body(req, ['versao'])
+  if (versao != null && (typeof versao !== 'string' || !/^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(versao))) {
+    throw new APIError('Versão administrativa inválida.', 400)
+  }
   const client = await mediaPool(req.payload).connect()
+  const dir = await mkdtemp(join(tmpdir(), 'ospapas-reconciliar-'))
   try {
-    const version = await confirmedAsset(client, Number(doc.id))
-    if (!version || doc.fase !== 'pronta') throw new APIError('Confirme primeiro a versão administrativa.', 409)
-    const proofs = new Map(Object.entries(version.arquivos).map(([role, proof]) => [proof.chave, { role, proof }]))
-    for (const { role, proof } of proofs.values()) {
+    const { rows } = await client.query<{ arquivos: MediaFiles; mime: string }>(`
+      SELECT arquivos,mime FROM midias_versoes WHERE midia_id=$1 AND ($2::uuid IS NULL OR id=$2) ORDER BY sequencia
+    `, [doc.id, versao ?? null])
+    if (!rows.length) throw new APIError('Confirme primeiro a versão administrativa.', 409)
+    const proofs = new Map<string, { role: string; proof: FileProof; mime: string }>()
+    for (const row of rows) {
+      for (const [role, proof] of Object.entries(row.arquivos)) {
+        const mime = role === 'origem' ? row.mime : role === 'otimizado' && doc.tipo === 'video' ? 'video/mp4' : 'image/webp'
+        const prior = proofs.get(proof.chave)
+        if (prior && (prior.proof.sha256 !== proof.sha256 || prior.proof.tamanho !== proof.tamanho || prior.mime !== mime)) {
+          throw new APIError('Provas históricas incompatíveis.', 409)
+        }
+        proofs.set(proof.chave, { role, proof, mime })
+      }
+    }
+    let index = 0
+    for (const { role, proof, mime } of proofs.values()) {
       if (await checkMediaObject(client, proof)) continue
       const head = await headObject(proof.chave)
-      const mime = role === 'origem' ? doc.mime : role === 'otimizado' && doc.tipo === 'video' ? 'video/mp4' : 'image/webp'
-      if (!head.VersionId || head.VersionId === 'null' || !mime || head.ContentType !== mime) {
-        throw new APIError('A origem ainda precisa de evidência de identidade física.', 409)
+      if (head.ContentType !== mime || head.ContentLength !== proof.tamanho) {
+        throw new APIError('Metadados incompatíveis com a prova histórica.', 409)
+      }
+      const observedVersion = head.VersionId === 'null' ? undefined : head.VersionId
+      const file = observedVersion ? undefined : join(dir, String(index++))
+      if (file) {
+        await fetchMediaFile(client, proof.chave, file, proof.tamanho, proof)
+        await verifyFile(file, proof)
       }
       await storeMediaFile(client, { id: Number(doc.id), scope: relationID(doc.regional) ?? null, actor: Number(user.id),
-        proof, mime, recipe: 'legado:' + role, operation: 'reconciliar', observedVersion: head.VersionId })
+        proof, mime, recipe: 'legado:' + role, operation: 'reconciliar', observedVersion, file })
     }
     return Response.json({ objetosConfirmados: proofs.size })
   } catch (error) {
@@ -350,6 +374,7 @@ const reconcileObjects: Endpoint['handler'] = async req => {
     throw new APIError('A identidade física não pôde ser conciliada.', 409)
   } finally {
     client.release()
+    await rm(dir, { recursive: true, force: true })
   }
 }
 
@@ -373,14 +398,16 @@ const reusePhoto: Endpoint['handler'] = async req => {
     let objects: string[]
     try {
       objects = await Promise.all(Object.values(version.arquivos).map(proof => verifyMediaIdentity(client, proof)))
+      await revalidateObjects(client, Object.values(version.arquivos))
     } catch {
       throw new APIError('A fotografia exige objetos físicos verificados.', 409)
     }
     const correlation = randomUUID()
+    const { destination, bucket } = storage()
     await auditContext(client, req)
     const { rows: [row] } = await client.query<{ id: number | null }>('SELECT public.poc_reaproveitar_midia($1,$2) AS id',
       await physicalProof(client, 'reaproveitar_midia', Number(user.id), doc.id, version.id,
-        typeof alt === 'string' ? alt.trim() : null, correlation, publicationEnvironment(), objects, member))
+        typeof alt === 'string' ? alt.trim() : null, correlation, publicationEnvironment(), objects, member, destination, bucket))
     if (!row.id) throw new APIError('Fotografia indisponível para reaproveitamento.', 409)
     result = row.id
   })
@@ -453,9 +480,9 @@ const poster: Endpoint['handler'] = async req => {
     const { rows: [row] } = await pool.query<Media>('SELECT * FROM midias WHERE id=$1', [doc.id])
     const [videoVersion, imageVersion] = await Promise.all([confirmedAsset(pool, row.id), confirmedAsset(pool, id)])
     if (!videoVersion || !imageVersion) throw new APIError('Confirme as versões do vídeo e do pôster.', 409)
-    await Promise.all([verifyVersionObjects(pool, videoVersion.arquivos), verifyVersionObjects(pool, imageVersion.arquivos)])
     await processingChange(req, async client => {
       await auditContext(client, req)
+      await verifyVersionObjects(client, [videoVersion.arquivos, imageVersion.arquivos])
       if (!await confirmVersion(client, row, 'poster', { posterior: id, posterVersao: imageVersion.id })) {
         throw new APIError('O estado da mídia mudou.', 409)
       }
@@ -567,7 +594,7 @@ const download: Endpoint['handler'] = async req => {
   }
   const headers = new Headers({
     'X-Versao-Previa': media.versao_atual ? 'confirmada' : 'legada',
-    'X-Identidade-Fisica': await mediaIdentity(mediaPool(req.payload), key) ? 'fixada' : 'legada',
+    'X-Identidade-Fisica': object.identity ? 'fixada' : 'legada',
     'Content-Type': media.tipo === 'video' && kind === 'otimizado' ? 'video/mp4' : 'image/webp',
     'Cache-Control': 'private, no-store', 'X-Content-Type-Options': 'nosniff', 'Accept-Ranges': 'bytes',
   })

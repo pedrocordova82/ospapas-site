@@ -22,7 +22,7 @@ const schema = '02g-1'
 type Area = 'privado' | 'releases' | 'media'
 type Physical = { id: string; version: string; destination: string; bucket: string }
 type PrivateReference = {
-  key: string; digest: string | null; size: number | null; mime: string | null; physical: Physical | null
+  key: string; digest: string | null; size: number | null; mime: string | null; physical: Physical | null; admissible: boolean
 }
 type Entry = {
   area: Area; key: string; sha256: string; size: number; type: string; etag: string | null; version: string | null; physical?: Physical
@@ -40,7 +40,7 @@ const authorizationsKey = (id: string) => `sets/${id}/autorizacoes-midias`
 const catalogKey = (id: string) => `sets/${id}/catalog`
 const blobKey = (digest: string) => `blobs/${digest}`
 
-function privateReferences(versioned: boolean, physical: boolean) {
+function privateReferences(versioned: boolean, physical: boolean, explicitLegacy = false) {
   return `
     WITH refs AS (
       SELECT origem AS key, digest, NULL::integer AS size FROM midias WHERE origem IS NOT NULL
@@ -50,10 +50,12 @@ function privateReferences(versioned: boolean, physical: boolean) {
       ${versioned ? `UNION ALL SELECT file->>'chave', file->>'sha256', (file->>'tamanho')::integer
         FROM midias_versoes CROSS JOIN LATERAL jsonb_each(arquivos) AS files(role, file)` : ''}
     )
-    SELECT DISTINCT key, digest, size, NULL::text AS mime, NULL::jsonb AS physical FROM refs
+    SELECT DISTINCT key, digest, size, NULL::text AS mime, NULL::jsonb AS physical,
+      ${explicitLegacy ? 'EXISTS (SELECT FROM midias_objetos_legados l WHERE l.chave_logica=refs.key)' : 'true'} AS admissible
+    FROM refs
     ${physical ? `WHERE NOT EXISTS (SELECT FROM midias_objetos_vinculos v WHERE v.chave_logica=refs.key)
       UNION ALL SELECT chave,sha256,tamanho,mime,
-        jsonb_build_object('id',id,'version',versao_fisica,'destination',destino,'bucket',bucket)
+        jsonb_build_object('id',id,'version',versao_fisica,'destination',destino,'bucket',bucket),true
       FROM midias_objetos` : ''}
     ORDER BY key
   `
@@ -156,8 +158,9 @@ export async function backup(payload: Payload) {
     await recovery.prepare()
     if (pointer?.value.linhagem && !pointer.value.diario) await initializeEvidence(recovery, pointer.value.linhagem)
     if (pointer) await recoveryRevocations(recovery, undefined, pointer.value)
-    const refs = await client.query<PrivateReference>(privateReferences(true, true))
-    for (const { key, digest, size, physical, mime } of refs.rows) {
+    const refs = await client.query<PrivateReference>(privateReferences(true, true, true))
+    for (const { key, digest, size, physical, mime, admissible } of refs.rows) {
+      if (!admissible) throw new Error('Referência sem identidade física ou proveniência legada.')
       if (!privateKey.test(key) && !(physical && pinnedKey.test(key))) throw new Error('Chave privada incompatível.')
       await copy('privado', key, digest ?? undefined, undefined, size ?? undefined, physical ?? undefined, mime ?? undefined)
     }
@@ -269,9 +272,10 @@ export async function restore(payload: Payload, id: string, target: string, envi
     }
     const versioned = await query(run, "SELECT to_regclass('public.midias_versoes') IS NOT NULL") === 't'
     const physical = await query(run, "SELECT to_regclass('public.midias_objetos') IS NOT NULL") === 't'
+    const explicitLegacy = await query(run, "SELECT to_regclass('public.midias_objetos_legados') IS NOT NULL") === 't'
     const refs: PrivateReference[] = JSON.parse(await query(run,
-      `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned, physical)}) refs`))
-    if (refs.some(({ key, digest, size, mime, physical }) => !catalog.objects.some(entry => entry.area === 'privado' &&
+      `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned, physical, explicitLegacy)}) refs`))
+    if (refs.some(({ key, digest, size, mime, physical, admissible }) => !admissible || !catalog.objects.some(entry => entry.area === 'privado' &&
       entry.key === key && (digest == null || entry.sha256 === digest) && (size == null || entry.size === size) &&
       (mime == null || entry.type === mime) && (physical == null || (entry.physical?.id === physical.id &&
         entry.physical.version === physical.version && entry.physical.bucket === physical.bucket &&
@@ -360,6 +364,21 @@ export async function restore(payload: Payload, id: string, target: string, envi
           SELECT id,bucket,key,version FROM jsonb_to_recordset(convert_from(decode('${mapping}','base64'),'UTF8')::jsonb)
             AS m(id uuid,bucket text,key text,version text)`)
     }
+    if (physical) {
+      const { rows: incidents } = await mediaPool(payload).query(`
+        SELECT o.id,o.ambiente,o.destino,o.bucket,o.chave,o.versao_fisica,o.sha256,o.tamanho,i.detectado_em::text
+        FROM midias_objetos_incidentes i JOIN midias_objetos o ON o.id=i.objeto_id WHERE o.ambiente=$1
+      `, [environment])
+      const encoded = Buffer.from(JSON.stringify(incidents)).toString('base64')
+      await query(run, `
+        INSERT INTO public.midias_objetos_incidentes (objeto_id,detectado_em)
+        SELECT o.id,i.detectado_em FROM jsonb_to_recordset(convert_from(decode('${encoded}','base64'),'UTF8')::jsonb)
+          AS i(id uuid,ambiente text,destino text,bucket text,chave text,versao_fisica text,sha256 text,tamanho integer,detectado_em timestamptz)
+        JOIN public.midias_objetos o ON
+          ROW(o.id,o.ambiente,o.destino,o.bucket,o.chave,o.versao_fisica,o.sha256,o.tamanho)
+          = ROW(i.id,i.ambiente,i.destino,i.bucket,i.chave,i.versao_fisica,i.sha256,i.tamanho)
+        ON CONFLICT DO NOTHING`)
+    }
     if ((await store.pointer())?.etag !== current.etag) {
       throw new Error('Manifesto mudou durante a recuperação. Mantenha o destino em quarentena.')
     }
@@ -368,6 +387,7 @@ export async function restore(payload: Payload, id: string, target: string, envi
     await securityEvent(mediaPool(payload), 'restaurar', environment, id, 'sucesso')
     return { id, quarantine, objects: catalog.objects.length, verifyMs, restoreMs,
       revocationsAfterBackup: revocations.later, promotion: 'revisao_obrigatoria',
+      reconciliacaoIncidentes: 'revisao_obrigatoria',
       reconcileMs: Math.round(performance.now() - reconcileStart), operations: recovery.operations + store.operations,
       elapsedMs: Math.round(performance.now() - start), rssKiB: process.resourceUsage().maxRSS }
   } catch (error) {
