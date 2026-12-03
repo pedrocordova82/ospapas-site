@@ -17,7 +17,7 @@ import {
   type Snapshot, type Video,
 } from './contract.ts'
 import { type PendingRow } from './projection.ts'
-import { domainTargets, loadReleaseMedia, originID, removeContext, restoreMediaIssue, storeOrigins, type Origins } from './media-revocation.ts'
+import { domainTargets, loadReleaseMedia, originID, removeContext, snapshotMediaIssue, storeOrigins, type Origins } from './media-revocation.ts'
 import { recordRevocation, type Resumption } from './journal.ts'
 import { assertLatestEvidence, reserveEvidence, settleEvidence } from './evidence.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'
@@ -221,8 +221,6 @@ async function prepareRelease(
     const old = previous?.anteriores.find(ref => ref.id === intent.release)
     if (!old) throw new Refusal('restauracao_indisponivel')
     active = await loadReleaseMedia(store, vault, old)
-    const issue = await restoreMediaIssue(client, active)
-    if (issue) throw new Refusal(issue)
   } else {
     if (previous) active = await loadReleaseMedia(store, vault, previous.ativa)
     if (intent.acao === 'revogar') {
@@ -242,6 +240,10 @@ async function prepareRelease(
       approvals = await approvalSnapshot(client, intent.registros)
       await patchSnapshot(store, active.snapshot, intent.registros, revoked, approvals, active.origins)
     }
+  }
+  if (intent.acao === 'publicar' || intent.acao === 'restaurar') {
+    const issue = await snapshotMediaIssue(client, active)
+    if (issue) throw new Refusal(issue)
   }
   const { snapshot } = active
   snapshot.sedes.sort((a, b) => a.ordem - b.ordem || a.slug.localeCompare(b.slug))
@@ -391,8 +393,8 @@ export async function publishOnce(payload: Payload, environment = publicationEnv
             throw new Refusal('midia_alterada')
           }
         }
-        if (job.pedido.acao === 'restaurar') {
-          const issue = await restoreMediaIssue(client, result.active)
+        if (job.pedido.acao === 'publicar' || job.pedido.acao === 'restaurar') {
+          const issue = await snapshotMediaIssue(client, result.active)
           if (issue) throw new Refusal(issue)
         }
         if (result.evaluate && JSON.stringify(await result.evaluate()) !== JSON.stringify(result.targets)) {

@@ -22,6 +22,7 @@ import { closeStorage, fetchObject, storage, storeFile } from '../src/media/stor
 import { workOnce } from '../src/media/worker.ts'
 import { fileKey, hash, jsonBytes, type Environment, type Section } from '../src/publication/contract.ts'
 import { loadPublication } from '../src/publication/consumer.ts'
+import { readRevocations } from '../src/publication/journal.ts'
 import { stableID } from '../src/publication/projection.ts'
 import { ReleaseStore } from '../src/publication/store.ts'
 import { publishOnce } from '../src/publication/worker.ts'
@@ -923,6 +924,7 @@ test('revogação por utilização bloqueia ativação e rollback sem retirar ar
   await run()
   const safe = await metadata()
   const pending = await enqueue(publication(selected('sedes', unit)))
+  const inherited = await enqueue(publication(selected('sedes', otherUnit)))
   const revocation = { ambiente: 'dev', acao: 'revogar_midia', alcance: 'utilizacao', midia: image.uuid,
     uso: coverUse.id, motivo: 'Retirada de autorização contextual de teste' }
   await expect(await request(revocation, df), 403)
@@ -932,6 +934,10 @@ test('revogação por utilização bloqueia ativação e rollback sem retirar ar
   assert.equal(outcome?.status, 'falhou')
   assert.equal((await enqueue(revocation)).id, job.id)
   assert.equal((await storedJob(pending)).erro, 'autorizacao_midia_revogada')
+  await assertReleasePreserved(safe)
+  await run('falhou')
+  assert.equal((await storedJob(inherited)).erro, 'conteudo_revogado')
+  await expect(await fetch(demo + '/' + fileKey(inherited.release, 'sedes')), 404)
   await assertReleasePreserved(safe)
   await run()
   assert.equal((await storedJob(job)).estado, 'publicado')
@@ -1068,12 +1074,28 @@ test('revogações de duas versões preservam e depois bloqueiam a mesma chave',
   assert.notEqual(second, first)
   await enqueue(publication(selected('sedes', unit)))
   await run()
-  for (const versao of [first, second]) {
-    await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'versao', midia: image.uuid,
-      versao, motivo: 'Revogação cumulativa por versão' })
-    await run()
-    await expect(await fetch(demo + '/' + publicKey), versao === first ? 200 : 404)
-  }
+  const revocation = { ambiente: 'dev', acao: 'revogar_midia', alcance: 'versao', midia: image.uuid,
+    motivo: 'Revogação cumulativa por versão' }
+  await enqueue({ ...revocation, versao: first })
+  await run()
+  await expect(await fetch(demo + '/' + publicKey), 200)
+
+  const safe = await metadata()
+  const inherited = await enqueue(publication(selected('sedes', rjUnit)))
+  let job: Enqueued | undefined
+  const result = await publishOnce(payload, 'dev', { beforeActivate: async () => {
+    // O artefato candidato já foi preparado, mas o manifesto ainda aponta para a release anterior.
+    assert.ok((await currentStore.read('releases', fileKey(inherited.release, 'sedes'))).bytes.includes(publicKey))
+    job = await enqueue({ ...revocation, versao: second })
+  } })
+  assert.ok(job)
+  assert.equal(result?.status, 'falhou')
+  assert.equal((await storedJob(inherited)).erro, 'conteudo_revogado')
+  await assertReleasePreserved(safe)
+  await expect(await fetch(demo + '/' + fileKey(inherited.release, 'sedes')), 404)
+  await run()
+  assert.equal((await metadata()).value.ativa.id, job.release)
+  await expect(await fetch(demo + '/' + publicKey), 404)
 })
 
 test('outro Geral retoma revogação registrada após desativação e avanço da release', async () => {
@@ -1085,7 +1107,9 @@ test('outro Geral retoma revogação registrada após desativação e avanço da
   await write(`regionais/${unit.id}`, geral, { sobre: 'Unidade de retomada', capaMidia: image.id }, true)
   await enqueue(publication(selected('sedes', unit)))
   await run()
-  const key = (await load()).snapshot.sedes.find(row => row.id === stableID('sedes', unit.id))!.capa!.arquivo
+  const safe = await metadata()
+  const initial = await load()
+  const key = initial.snapshot.sedes.find(row => row.id === stableID('sedes', unit.id))!.capa!.arquivo
   const author = await operator()
   const resume = await operator()
   const job = await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: image.uuid,
@@ -1095,8 +1119,26 @@ test('outro Geral retoma revogação registrada após desativação e avanço da
   assert.equal((await storedJob(job)).erro, 'autorizacao_revogada')
   assert.equal((await json<{ segurancaPendente: boolean }>(await api(`publicacoes/${job.id}/revogacao-midia`, geral), 200)).segurancaPendente, true)
   await expect(await retry(job, df), 403)
-  await enqueue(publication(selected('sedes', rjUnit)))
+  const inherited = await enqueue(publication(selected('sedes', rjUnit)))
+  await run('falhou')
+  assert.equal((await storedJob(inherited)).erro, 'conteudo_revogado')
+  await assertReleasePreserved(safe)
+  assert.equal((await metadata()).value.diario, safe.value.diario)
+  assert.deepEqual(await load(), initial)
+
+  const replacement = await asset(uploader, 'imagem', await sharp({ create: {
+    width: 35, height: 22, channels: 3, background: '#aa7852',
+  } }).png().toBuffer(), unit.id)
+  await expect(await api(`midias/${replacement.uuid}/publicar`, geral, 'POST', { alt: 'Capa substituta' }), 200)
+  await write(`regionais/${unit.id}`, geral, { capaMidia: replacement.id }, true)
+  await enqueue(publication(selected('sedes', unit)))
   await run()
+  const advanced = await load()
+  const replacementKey = advanced.snapshot.sedes.find(row => row.id === stableID('sedes', unit.id))!.capa!.arquivo
+  assert.notEqual(replacementKey, key)
+  assert.ok(!advanced.snapshot.sedes.some(row => row.capa?.arquivo === key))
+  assert.equal((await metadata()).value.diario, safe.value.diario)
+  assert.equal((await json<{ segurancaPendente: boolean }>(await api(`publicacoes/${job.id}/revogacao-midia`, geral), 200)).segurancaPendente, true)
   const [first, repeated] = await Promise.all(Array.from({ length: 2 }, async () =>
     json<Enqueued>(await retry(job, resume.session), 202)))
   assert.deepEqual(first, repeated)
@@ -1113,6 +1155,17 @@ test('outro Geral retoma revogação registrada após desativação e avanço da
   assert.equal(applied.segurancaPendente, false)
   assert.equal(applied.efeitoPublico, 'bloqueio_gateway_v1')
   await expect(await fetch(demo + '/' + key), 404)
+  await expect(await fetch(demo + '/' + replacementKey), 200)
+  await expect(await fetch(demo + '/' + fileKey(safe.value.ativa.id, 'sedes')), 404)
+  const vault = new RecoveryStorage('dev')
+  try {
+    const journal = await readRevocations(vault, (await metadata()).value)
+    const entries = [...journal.values()].filter(entry => entry.versao === 3 && entry.dominio === job.release)
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].operacao, first.release)
+  } finally {
+    vault.close()
+  }
 })
 
 test('ativo sem chaves identificadas não impede rollback de mídias de outra unidade', async () => {
@@ -1147,8 +1200,14 @@ test('origem legada inconclusiva impede retirada e rollback atingido e preserva 
   const publicID = stableID('eventos', savedEvent.id)
   const old = await seedLegacyRelease(payload, currentStore, [{ colecao: 'eventos', id: publicID, sourceId: savedEvent.id,
     dado: { id: publicID, regional: stableID('sedes', unit.id), titulo: 'Evento legado', capa: { arquivo: key, alt: 'Capa legada' } } }])
+  const legacy = await metadata()
+  const inherited = await enqueue(publication(selected('sedes', rjUnit)))
   const job = await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: image.uuid,
     motivo: 'Origem legada sem vínculo comprovado' })
+  await run('falhou')
+  assert.equal((await storedJob(inherited)).erro, 'origem_revogacao_inconclusiva')
+  await assertReleasePreserved(legacy)
+  assert.equal((await metadata()).value.diario, legacy.value.diario)
   await run()
   const state = await json<{ efeitoPublico: string; origemInconclusiva: boolean; chavesBloqueadas: number }>(
     await api(`publicacoes/${job.id}/revogacao-midia`, geral), 200)

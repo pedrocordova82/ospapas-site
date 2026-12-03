@@ -563,7 +563,10 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     evidencia: 'referencia_restrita_recuperacao',
   })
   // O pedido pendente precede a revogação local. A cópia restaurada deve mantê-lo em quarentena.
-  await run()
+  const beforeRefusal = await publicManifest()
+  const rejected = await run('falhou')
+  assert.equal(rejected && 'reason' in rejected && rejected.reason, 'origem_revogacao_inconclusiva')
+  assert.deepEqual(await publicManifest(), beforeRefusal)
   await run()
   await run()
   await run()

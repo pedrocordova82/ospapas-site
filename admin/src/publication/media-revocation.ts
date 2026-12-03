@@ -95,7 +95,7 @@ async function blockers(client: DatabaseClient) {
 }
 
 const states = (scopes: Scope[], ref: Reference) => scopes.map(scope => applies(scope, ref))
-export async function restoreMediaIssue(client: DatabaseClient, release: ReleaseMedia) {
+export async function snapshotMediaIssue(client: DatabaseClient, release: ReleaseMedia) {
   const scopes = (await blockers(client)).map(row => row.scope)
   const all = references(release)
   if (all.some(ref => states(scopes, ref).includes('revogada'))) return 'conteudo_revogado'
