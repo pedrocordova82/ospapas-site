@@ -20,8 +20,12 @@ import { maximumObject, readObject, RecoveryStorage } from './recovery-storage.t
 
 const schema = '02g-1'
 type Area = 'privado' | 'releases' | 'media'
+type Physical = { id: string; version: string; destination: string; bucket: string }
+type PrivateReference = {
+  key: string; digest: string | null; size: number | null; mime: string | null; physical: Physical | null
+}
 type Entry = {
-  area: Area; key: string; sha256: string; size: number; type: string; etag: string | null; version: string | null
+  area: Area; key: string; sha256: string; size: number; type: string; etag: string | null; version: string | null; physical?: Physical
 }
 type Checksum = { sha256: string; size: number }
 type Catalog = {
@@ -29,22 +33,29 @@ type Catalog = {
   database: string; dump: Checksum; autorizacoes?: Checksum; objects: Entry[]
 }
 const privateKey = /^privado\/(?:originais\/[0-9a-f-]{36}|derivados\/[0-9a-f-]{36}\/\d+\/(?:otimizado|miniatura|poster))$/
+const pinnedKey = /^privado\/(?:originais\/[0-9a-f-]{36}|derivados\/[0-9a-f-]{36}\/\d+\/(?:otimizado|miniatura|poster))\/[0-9a-f-]{36}$/
 const releaseKey = /^releases\/[0-9a-f-]{36}\/(?:diretoria|sedes|membros|agenda|eventos|manifest)\.json$/
 const archiveKey = (id: string) => `sets/${id}/database`
 const authorizationsKey = (id: string) => `sets/${id}/autorizacoes-midias`
 const catalogKey = (id: string) => `sets/${id}/catalog`
 const blobKey = (digest: string) => `blobs/${digest}`
 
-function privateReferences(versioned: boolean) {
+function privateReferences(versioned: boolean, physical: boolean) {
   return `
-    SELECT DISTINCT key, digest, size FROM (
+    WITH refs AS (
       SELECT origem AS key, digest, NULL::integer AS size FROM midias WHERE origem IS NOT NULL
       UNION ALL SELECT otimizado, NULL, NULL FROM midias WHERE otimizado IS NOT NULL
       UNION ALL SELECT miniatura, NULL, NULL FROM midias WHERE miniatura IS NOT NULL
       UNION ALL SELECT poster, NULL, NULL FROM midias WHERE poster IS NOT NULL
       ${versioned ? `UNION ALL SELECT file->>'chave', file->>'sha256', (file->>'tamanho')::integer
         FROM midias_versoes CROSS JOIN LATERAL jsonb_each(arquivos) AS files(role, file)` : ''}
-    ) refs ORDER BY key
+    )
+    SELECT DISTINCT key, digest, size, NULL::text AS mime, NULL::jsonb AS physical FROM refs
+    ${physical ? `WHERE NOT EXISTS (SELECT FROM midias_objetos_vinculos v WHERE v.chave_logica=refs.key)
+      UNION ALL SELECT chave,sha256,tamanho,mime,
+        jsonb_build_object('id',id,'version',versao_fisica,'destination',destino,'bucket',bucket)
+      FROM midias_objetos` : ''}
+    ORDER BY key
   `
 }
 
@@ -57,7 +68,11 @@ function validEntry(entry: Entry) {
   if (!entry || typeof entry.key !== 'string' || !hashPattern.test(entry.sha256) ||
       !Number.isSafeInteger(entry.size) || entry.size < 1 || entry.size > maximumObject ||
       typeof entry.type !== 'string' || entry.type.length > 128) return false
-  if (entry.area === 'privado') return privateKey.test(entry.key)
+  if (entry.area === 'privado') return (privateKey.test(entry.key) || (Boolean(entry.physical) && pinnedKey.test(entry.key))) && (!entry.physical ||
+    (typeof entry.physical.id === 'string' && idPattern.test(entry.physical.id) &&
+      typeof entry.physical.version === 'string' && Boolean(entry.physical.version) && entry.physical.version !== 'null' &&
+      entry.physical.version === entry.version && typeof entry.physical.destination === 'string' &&
+      typeof entry.physical.bucket === 'string'))
   if (entry.area === 'media') return mediaPattern.test(entry.key)
   return entry.area === 'releases' && (entry.key === manifestKey || releaseKey.test(entry.key))
 }
@@ -116,8 +131,8 @@ export async function backup(payload: Payload) {
     const bytes = await readFile(archive)
     const objects: Entry[] = []
     let sourceReads = 0
-    const copy = async (area: Area, key: string, digest?: string, match?: string, size?: number) => {
-      const previous = objects.find(entry => entry.key === key && entry.area === area)
+    const copy = async (area: Area, key: string, digest?: string, match?: string, size?: number, physical?: Physical, mime?: string) => {
+      const previous = objects.find(entry => entry.key === key && entry.area === area && entry.physical?.id === physical?.id)
       if (previous) {
         if ((digest && previous.sha256 !== digest) || (size != null && previous.size !== size)) {
           throw new Error('Inventário de mídia inconsistente.')
@@ -125,11 +140,14 @@ export async function backup(payload: Payload) {
         return
       }
       const bucket = area === 'privado' ? source.bucket : releaseStore.buckets[area]
+      if (physical && (physical.destination !== source.destination || physical.bucket !== bucket)) {
+        throw new Error('Identidade física pertence a outro destino.')
+      }
       sourceReads++
-      const object = await readObject(source.client, bucket, key)
+      const object = await readObject(source.client, bucket, key, physical?.version)
       const sha256 = hash(object.bytes)
-      const entry = { area, key, sha256, size: object.bytes.length, type: object.type, etag: object.etag, version: object.version }
-      if (!validEntry(entry) || (digest && sha256 !== digest) || (match && object.etag !== match) || (size != null && entry.size !== size)) {
+      const entry = { area, key, sha256, size: object.bytes.length, type: object.type, etag: object.etag, version: object.version, ...(physical ? { physical } : {}) }
+      if (!validEntry(entry) || (digest && sha256 !== digest) || (match && object.etag !== match) || (size != null && entry.size !== size) || (mime && entry.type !== mime)) {
         throw new Error('Inventário de mídia ou release inconsistente.')
       }
       await recovery.put(blobKey(sha256), object.bytes, true)
@@ -138,10 +156,10 @@ export async function backup(payload: Payload) {
     await recovery.prepare()
     if (pointer?.value.linhagem && !pointer.value.diario) await initializeEvidence(recovery, pointer.value.linhagem)
     if (pointer) await recoveryRevocations(recovery, undefined, pointer.value)
-    const refs = await client.query<{ key: string; digest: string | null; size: number | null }>(privateReferences(true))
-    for (const { key, digest, size } of refs.rows) {
-      if (!privateKey.test(key)) throw new Error('Chave privada incompatível.')
-      await copy('privado', key, digest ?? undefined, undefined, size ?? undefined)
+    const refs = await client.query<PrivateReference>(privateReferences(true, true))
+    for (const { key, digest, size, physical, mime } of refs.rows) {
+      if (!privateKey.test(key) && !(physical && pinnedKey.test(key))) throw new Error('Chave privada incompatível.')
+      await copy('privado', key, digest ?? undefined, undefined, size ?? undefined, physical ?? undefined, mime ?? undefined)
     }
     if (pointer) {
       await copy('releases', manifestKey, undefined, pointer.etag)
@@ -250,10 +268,14 @@ export async function restore(payload: Payload, id: string, target: string, envi
       await run('psql', ['-X', '-qw', '-v', 'ON_ERROR_STOP=1', '-f', script])
     }
     const versioned = await query(run, "SELECT to_regclass('public.midias_versoes') IS NOT NULL") === 't'
-    const refs: { key: string; digest: string | null; size: number | null }[] = JSON.parse(await query(run,
-      `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned)}) refs`))
-    if (refs.some(({ key, digest, size }) => !catalog.objects.some(entry => entry.area === 'privado' &&
-      entry.key === key && (digest == null || entry.sha256 === digest) && (size == null || entry.size === size)))) {
+    const physical = await query(run, "SELECT to_regclass('public.midias_objetos') IS NOT NULL") === 't'
+    const refs: PrivateReference[] = JSON.parse(await query(run,
+      `SELECT coalesce(json_agg(refs), '[]') FROM (${privateReferences(versioned, physical)}) refs`))
+    if (refs.some(({ key, digest, size, mime, physical }) => !catalog.objects.some(entry => entry.area === 'privado' &&
+      entry.key === key && (digest == null || entry.sha256 === digest) && (size == null || entry.size === size) &&
+      (mime == null || entry.type === mime) && (physical == null || (entry.physical?.id === physical.id &&
+        entry.physical.version === physical.version && entry.physical.bucket === physical.bucket &&
+        entry.physical.destination === physical.destination))))) {
       throw new Error('O inventário não cobre as referências restauradas.')
     }
     const manifest = catalog.objects.find(entry => entry.area === 'releases' && entry.key === manifestKey)
@@ -312,10 +334,31 @@ export async function restore(payload: Payload, id: string, target: string, envi
         SELECT alvo, '${current.value.ativa.id}' FROM jsonb_array_elements_text(
           '${JSON.stringify(revocations.targets)}'::jsonb) AS alvo`)
     await recovery.prepare(quarantine)
+    const remapped: { id: string; bucket: string; key: string; version: string }[] = []
+    if (physical) await recovery.versionQuarantine(quarantine)
     for (const entry of catalog.objects) {
       const bytes = verified(await recovery.get(blobKey(entry.sha256)), entry)
       // O manifesto fica no arquivo de quarentena, fora do caminho resolvido pelo consumidor.
-      await recovery.putObject(quarantine, `${entry.area}/${entry.key}`, bytes, entry.type)
+      const key = `${entry.area}/${entry.key}`
+      const output = await recovery.putObject(quarantine, key, bytes, entry.type)
+      if (entry.physical) {
+        const version = output.VersionId
+        if (!version || version === 'null') throw new Error('O destino isolado não forneceu identidade física.')
+        const object = await readObject(recovery.client, quarantine, key, version)
+        verified(object.bytes, entry)
+        if (object.type !== entry.type) throw new Error('Tipo incompatível no destino isolado.')
+        remapped.push({ id: entry.physical.id, bucket: quarantine, key, version })
+      }
+    }
+    if (physical) {
+      const mapping = Buffer.from(JSON.stringify(remapped)).toString('base64')
+      await query(run, `CREATE TABLE public.poc_recovery_midias_objetos (
+        objeto_id uuid PRIMARY KEY REFERENCES public.midias_objetos(id),
+        bucket text NOT NULL, chave text NOT NULL, versao_fisica text NOT NULL CHECK (versao_fisica NOT IN ('','null')),
+        UNIQUE (bucket,chave,versao_fisica));
+        INSERT INTO public.poc_recovery_midias_objetos
+          SELECT id,bucket,key,version FROM jsonb_to_recordset(convert_from(decode('${mapping}','base64'),'UTF8')::jsonb)
+            AS m(id uuid,bucket text,key text,version text)`)
     }
     if ((await store.pointer())?.etag !== current.etag) {
       throw new Error('Manifesto mudou durante a recuperação. Mantenha o destino em quarentena.')

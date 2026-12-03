@@ -8,10 +8,10 @@ import { performance } from 'node:perf_hooks'
 import sharp from 'sharp'
 import type { Payload } from 'payload'
 import { derivativeKey, limits, mediaPool, originalKey, temporaryRoot, type Media } from './model.ts'
-import { confirmVersion, fileProof, retainedMediaKey, verifyFile, workerAudit, type MediaFiles } from './versions.ts'
+import { confirmVersion, fileProof, verifyFile, workerAudit, type MediaFiles } from './versions.ts'
 import type { DatabaseClient } from '../security/database.ts'
 import { extractPoster, optimizeImage, optimizeVideo, verifyOriginal } from './processing.ts'
-import { fetchFile, removeObject, storeFile } from './storage.ts'
+import { fetchMediaFile, storeMediaFile } from './objects.ts'
 
 async function cleanOldUploads() {
   const root = temporaryRoot('envios')
@@ -24,29 +24,20 @@ async function cleanOldUploads() {
   }
 }
 
-async function removeUncommitted(client: DatabaseClient, row: Media) {
-  for (const kind of ['otimizado', 'miniatura', 'poster']) {
-    const key = derivativeKey(row, kind)
-    if (!await retainedMediaKey(client, key)) await removeObject(key).catch(() => undefined)
-  }
-}
-
 async function processJob(client: DatabaseClient, row: Media, dir: string) {
   const started = performance.now()
   const metrics = { ffmpegRssKiB: 0 }
   const source = join(dir, 'entrada')
   const posterOnly = row.tipo === 'video' && row.segundo !== null && row.versao_atual !== null
   const original = posterOnly ? join(dir, 'original') : source
-  await fetchFile(originalKey(row.uuid), original, Number(row.tamanho))
+  await fetchMediaFile(client, originalKey(row.uuid), original, Number(row.tamanho))
   await verifyOriginal(row, original)
   const origin = { chave: originalKey(row.uuid), sha256: row.digest!, tamanho: Number(row.tamanho) }
   const storeVerified = async (kind: string, file: string, mime: string) => {
     const key = derivativeKey(row, kind)
     const proof = await fileProof(key, file)
-    await storeFile(key, file, mime)
-    const received = join(dir, 'verificado-' + kind)
-    await fetchFile(key, received, proof.tamanho)
-    await verifyFile(received, proof)
+    await storeMediaFile(client, { id: row.id, scope: row.regional_id, actor: row.operador_processamento!,
+      proof, file, mime, recipe: `${row.tipo}:${kind}:v1${kind === 'poster' ? ':' + Number(row.segundo ?? 0) : ''}`, operation: 'processar' })
     return proof
   }
   let files: MediaFiles
@@ -76,7 +67,7 @@ async function processJob(client: DatabaseClient, row: Media, dir: string) {
       )
       if (!previous || previous.arquivos.otimizado.chave !== row.otimizado) throw new Error('Derivado anterior incompatível.')
       optimized = previous.arquivos.otimizado
-      await fetchFile(optimized.chave, source, optimized.tamanho)
+      await fetchMediaFile(client, optimized.chave, source, optimized.tamanho, optimized)
       await verifyFile(source, optimized)
     } else {
       const result = await optimizeVideo(source, dir, metrics)
@@ -126,28 +117,13 @@ export async function workOnce(payload: Payload) {
       UPDATE midias SET fase = 'falhou', erro = 'expirado'
       WHERE fase IN ('reservada','recebendo') AND expira <= now()
     `)
-    const { rows: abandoned } = await client.query<{ id: number; uuid: string }>(`
-      SELECT id, uuid FROM midias WHERE fase = 'falhou' AND digest IS NULL
-        AND erro IN ('envio','expirado') ORDER BY id LIMIT 20
-    `)
-    for (const row of abandoned) {
-      try {
-        const key = originalKey(row.uuid)
-        if (await retainedMediaKey(client, key)) continue
-        await removeObject(key)
-        await client.query("UPDATE midias SET erro = erro || '-limpo' WHERE id = $1 AND digest IS NULL", [row.id])
-      } catch {
-        continue
-      }
-    }
-    const { rows: interrupted } = await client.query<Media>(`
+    // Sem autorização de coleta física, conservar objetos de tentativas interrompidas para reconciliação.
+    await client.query(`
       UPDATE midias SET fase = CASE WHEN tentativa >= $1 THEN 'falhou'::enum_midias_fase
         ELSE 'pendente'::enum_midias_fase END,
         erro = CASE WHEN tentativa >= $1 THEN 'limite' END, expira = null
       WHERE fase = 'processando' AND expira <= now() AND (tentativa >= $1 OR NOT ${processingAuthority})
-      RETURNING *
     `, [limits.attempts])
-    for (const row of interrupted) await removeUncommitted(client, row)
     const { rows: [row] } = await client.query<Media & { anterior: string }>(`
       WITH next AS (
         SELECT id, fase AS anterior FROM midias
@@ -164,20 +140,22 @@ export async function workOnce(payload: Payload) {
       FROM next WHERE midias.id = next.id RETURNING midias.*, next.anterior
     `, [limits.attempts, publicationEnvironment()])
     if (!row) return
-    if (row.anterior === 'processando') await removeUncommitted(client, { ...row, tentativa: Number(row.tentativa) - 1 })
     const dir = await mkdtemp(join(root, 'tentativa-'))
     let result: Awaited<ReturnType<typeof processJob>>
     try {
       result = await processJob(client, row, dir)
     } catch {
-      await removeUncommitted(client, row)
       await client.query('BEGIN')
       try {
         await workerAudit(client, row.operador_processamento, publicationEnvironment())
+        const permitted = await lockProcessingAuthority(client, row)
         await client.query(`
-          UPDATE midias SET fase = 'falhou', erro = 'processamento', updated_at = now()
+          UPDATE midias SET fase = CASE WHEN NOT $3 AND tentativa < $4 THEN 'pendente'::enum_midias_fase
+            ELSE 'falhou'::enum_midias_fase END,
+            erro = CASE WHEN $3 THEN 'processamento' WHEN tentativa >= $4 THEN 'limite' END,
+            expira = null, updated_at = now()
           WHERE id = $1 AND fase = 'processando' AND tentativa = $2
-        `, [row.id, row.tentativa])
+        `, [row.id, row.tentativa, permitted, limits.attempts])
         await client.query('COMMIT')
       } catch (error) {
         await client.query('ROLLBACK')
@@ -210,10 +188,7 @@ export async function workOnce(payload: Payload) {
       await client.query('ROLLBACK').catch(() => undefined)
       throw error
     }
-    if (!finished) {
-      await removeUncommitted(client, row)
-      return
-    }
+    if (!finished) return
     console.info(JSON.stringify(result.measures))
   } finally {
     try {

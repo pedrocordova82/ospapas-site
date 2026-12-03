@@ -1,3 +1,4 @@
+import { checkPhysical, mediaIdentity, ObjectIntegrityError } from '../media/objects.ts'
 import type { DatabaseClient } from '../security/database.ts'
 import { securityProof } from '../security/database-proof.ts'
 import { RecoveryStorage } from '../security/recovery-storage.ts'
@@ -12,7 +13,10 @@ export type Origin = { midia: string; versao: string; chave: string }
 export type Origins = Record<string, Origin>
 type ReleaseMedia = { snapshot: Snapshot; origins: Origins }
 type Reference = { section: Section; row: Rows[Section]; slot: Slot; key: string; origin?: Origin }
-type Scope = MediaRevocation & { regional?: string | null }
+type Scope = MediaRevocation & {
+  regional?: string | null
+  derivados: { midia: string; versao: string }[]
+}
 export type RevocationEffects = { referencias: number; retidas: number; inconclusiva: boolean; pendentes: string[] }
 
 const sectionByEntity: Record<string, Section> = {
@@ -75,7 +79,10 @@ function contextual(scope: Scope, ref: Reference) {
 function applies(scope: Scope, ref: Reference) {
   if (scope.alcance === 'utilizacao' && !contextual(scope, ref)) return
   if (ref.origin) {
-    if (ref.origin.midia === scope.midia && (scope.alcance !== 'versao' || scope.versao === ref.origin.versao)) return 'revogada'
+    if ((ref.origin.midia === scope.midia && (scope.alcance !== 'versao' || scope.versao === ref.origin.versao)) ||
+        scope.derivados.some(derived => derived.midia === ref.origin!.midia && derived.versao === ref.origin!.versao)) {
+      return 'revogada'
+    }
     return
   }
   if (scope.chaves.includes(ref.key)) return 'origem_inconclusiva'
@@ -86,12 +93,17 @@ function applies(scope: Scope, ref: Reference) {
 }
 
 async function blockers(client: DatabaseClient) {
-  const { rows } = await client.query<{ id: string; escopo: unknown; regional: number | null; existe: boolean }>(`
-    SELECT r.id,r.escopo,m.regional_id AS regional,m.id IS NOT NULL AS existe FROM midias_revogacoes r
+  const { rows } = await client.query<{ id: string; escopo: unknown; regional: number | null; existe: boolean; derivados: Scope['derivados'] }>(`
+    SELECT r.id,r.escopo,m.regional_id AS regional,m.id IS NOT NULL AS existe,
+      coalesce((SELECT jsonb_agg(jsonb_build_object('midia',n.uuid,'versao',l.versao_nacional))
+        FROM midias_reaproveitamentos l JOIN midias n ON n.id=l.nacional_id WHERE l.regional_id=m.id
+        AND (r.escopo->>'alcance'='ativo' OR
+          (r.escopo->>'alcance'='versao' AND r.escopo->>'versao'=l.versao_regional::text))), '[]') AS derivados
+    FROM midias_revogacoes r
     LEFT JOIN midias m ON m.uuid=r.escopo->>'midia' ORDER BY r.id
   `)
   return rows.map(row => ({ id: row.id, scope: { ...mediaRevocation(row.escopo),
-    regional: row.existe ? row.regional ? stableID('sedes', row.regional) : null : undefined } }))
+    derivados: row.derivados, regional: row.existe ? row.regional ? stableID('sedes', row.regional) : null : undefined } }))
 }
 
 const states = (scopes: Scope[], ref: Reference) => scopes.map(scope => applies(scope, ref))
@@ -100,6 +112,23 @@ export async function snapshotMediaIssue(client: DatabaseClient, release: Releas
   const all = references(release)
   if (all.some(ref => states(scopes, ref).includes('revogada'))) return 'conteudo_revogado'
   if (all.some(ref => states(scopes, ref).includes('origem_inconclusiva'))) return 'origem_revogacao_inconclusiva'
+  const versions = [...new Set(all.flatMap(ref => ref.origin ? [ref.origin.versao] : []))]
+  const { rows } = await client.query<{ arquivos: import('../media/versions.ts').MediaFiles }>(`
+    SELECT arquivos FROM midias_versoes WHERE id=ANY($1::uuid[])
+  `, [versions])
+  const checks = new Map(rows.flatMap(row => Object.values(row.arquivos)).map(proof => [proof.chave, proof]))
+  try {
+    const identities = new Set<string>()
+    for (const proof of checks.values()) {
+      const identity = await mediaIdentity(client, proof.chave)
+      if (!identity || identities.has(identity.id)) continue
+      await checkPhysical(identity, proof)
+      identities.add(identity.id)
+    }
+  } catch (error) {
+    if (error instanceof ObjectIntegrityError) return 'midia_invalida'
+    throw error
+  }
 }
 
 async function authorizedKeys(client: DatabaseClient, keys: string[]) {

@@ -1,3 +1,5 @@
+import { mediaIdentity } from '../src/media/objects.ts'
+import { fixtureMediaFile } from './media-fixture.ts'
 import { seedLegacyActivities, seedLegacyPeople } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
@@ -17,7 +19,7 @@ import { getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
-import { closeStorage, fetchObject, storage } from '../src/media/storage.ts'
+import { closeStorage, storage } from '../src/media/storage.ts'
 import { workOnce } from '../src/media/worker.ts'
 import { fileKey, hash, jsonBytes } from '../src/publication/contract.ts'
 import { stableID } from '../src/publication/projection.ts'
@@ -215,7 +217,7 @@ before(async () => {
   await run()
   const get = async (id: number) => {
     const { rows: [row] } = await mediaPool(payload).query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id = $1', [id])
-    return Buffer.from(await (await fetchObject(row.otimizado)).Body!.transformToByteArray())
+    return Buffer.from(await (await fixtureMediaFile(mediaPool(payload), row.otimizado)).Body!.transformToByteArray())
   }
   await seedLegacyActivities(payload, store, {
     agenda: agenda.id, event: event.id, unit: unit.id, cover: await get(cover.id), video: await get(Number(event.videoMidia)),
@@ -471,7 +473,21 @@ async function captureBackup() {
 test('Backup real guarda banco comprimido, registros e objetos referenciados com autenticação criptográfica', async () => {
   await publishUnit()
   archivedRelease = (await publicManifest()).ativa.id
-  recovery = await captureBackup()
+  await write(`membros/${member.id}`, regional, { fotoMidia: cover.id }, 'PATCH')
+  const national = await json<{ id: number }>(api(`midias/${cover.uuid}/reaproveitar-diretoria`, general, 'POST',
+    { membro: member.id, alt: 'Retrato nacional do ensaio de backup' }), 201)
+  const pool = mediaPool(payload)
+  const { rows: [origin] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [cover.id])
+  const pinned = await mediaIdentity(pool, origin.otimizado)
+  assert.ok(pinned)
+  const privateStore = storage()
+  const marker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave }))
+  assert.ok(marker.VersionId)
+  try {
+    recovery = await captureBackup()
+  } finally {
+    await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave, VersionId: marker.VersionId }))
+  }
   assert.ok(recovery.dumpBytes > 0 && recovery.objects >= 16)
   const recoveryStore = new RecoveryStorage('dev')
   try {
@@ -481,6 +497,12 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     const bytes = Buffer.from(await ciphertext.Body!.transformToByteArray())
     assert.notEqual(bytes.subarray(0, 5).toString(), 'PGDMP')
     assert.equal((await recoveryStore.get(`sets/${recovery.id}/database`)).subarray(0, 5).toString(), 'PGDMP')
+    const catalog = JSON.parse((await recoveryStore.get(`sets/${recovery.id}/catalog`)).toString())
+    const entries = catalog.objects.filter((item: { physical?: { id: string } }) => item.physical?.id === pinned.id)
+    assert.equal(entries.length, 1)
+    assert.equal(entries[0].version, pinned.versao_fisica)
+    assert.equal(entries[0].sha256, pinned.sha256)
+    assert.ok((await pool.query('SELECT nacional_id FROM midias_reaproveitamentos WHERE nacional_id=$1', [national.id])).rowCount)
     const history = JSON.parse((await recoveryStore.get(`sets/${recovery.id}/autorizacoes-midias`)).toString())
     assert.ok(history.autorizacoes.length >= 2)
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_autorizacoes')).rows.length, 0)
@@ -611,7 +633,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
       'published', (SELECT count(*) FROM publicacoes WHERE estado = 'publicado' AND release = '${archivedRelease}')
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
-      restored.versions >= 1 && restored.media === 4 && restored.mediaVersions === 4 && restored.audit >= 2 && restored.published === 1)
+      restored.versions >= 1 && restored.media === 5 && restored.mediaVersions === 5 && restored.audit >= 2 && restored.published === 1)
     assert.ok(Number(await query(runSQL, 'SELECT count(*) FROM midias_autorizacoes')) >= 2)
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_revogacoes_evidencias')).rows.length, 0)
     const recoveredUse = JSON.parse(await query(runSQL, `
@@ -642,14 +664,22 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     const boardRows = JSON.parse(await board.Body!.transformToString()).dados
     assert.equal(boardRows[0].id, legacyPeople.publicDirectors[0])
     assert.equal(boardRows[0].capa.arquivo, legacyPeople.asset)
-    const originalKey = await query(runSQL, "SELECT origem FROM midias WHERE tipo = 'video'")
-    const originalDigest = await query(runSQL, "SELECT digest FROM midias WHERE tipo = 'video'")
-    const original = await vault.client.send(new GetObjectCommand({ Bucket: result.quarantine, Key: 'privado/' + originalKey }))
-    assert.equal(hash(await original.Body!.transformToByteArray()), originalDigest)
-    const poster = await query(runSQL, "SELECT poster FROM midias WHERE tipo = 'video'")
-    assert.ok((await vault.client.send(new GetObjectCommand({
-      Bucket: result.quarantine, Key: 'privado/' + poster,
-    }))).ContentLength)
+    const { chave, versao, origem, digest } = JSON.parse(await query(runSQL, `
+      SELECT json_build_object('chave',r.chave,'versao',r.versao_fisica,'origem',o.versao_fisica,'digest',o.sha256)
+      FROM midias m JOIN midias_objetos_vinculos b ON b.chave_logica=m.origem JOIN midias_objetos o ON o.id=b.objeto_id
+      JOIN poc_recovery_midias_objetos r ON r.objeto_id=o.id WHERE m.tipo='video'
+    `))
+    assert.notEqual(versao, origem)
+    const original = await vault.client.send(new GetObjectCommand({
+      Bucket: result.quarantine, Key: chave, VersionId: versao,
+    }))
+    assert.equal(original.VersionId, versao)
+    assert.equal(hash(await original.Body!.transformToByteArray()), digest)
+    assert.equal(await query(runSQL, 'SELECT count(*) FROM midias_reaproveitamentos'), '1')
+    assert.equal(await query(runSQL, `
+      SELECT count(*) FROM midias m JOIN midias_objetos_vinculos b ON b.chave_logica=m.poster
+      JOIN poc_recovery_midias_objetos r ON r.objeto_id=b.objeto_id WHERE m.tipo='video'
+    `), '1')
     await assert.rejects(vault.client.send(new GetObjectCommand({ Bucket: result.quarantine, Key: 'manifest.json' })), { name: 'NoSuchKey' })
   } finally {
     vault.close()

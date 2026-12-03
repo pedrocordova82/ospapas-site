@@ -8,7 +8,7 @@ type Proof =
   | ['arm', string, string, string, number, string]
   | ['finish', string, 'concluida' | 'abortada']
   | ['diario_midia' | 'backup_midia', string]
-  | ['autorizar_midia' | 'revogar_midia' | 'retomar_midia', string, number, ...unknown[]]
+  | ['autorizar_midia' | 'revogar_midia' | 'retomar_midia' | 'objeto_midia' | 'arquivo_midia' | 'reaproveitar_midia' | 'incidente_midia', string, number, ...unknown[]]
 
 export function coordinationKey() {
   const value = process.env.DB_COORDINATION_KEY
