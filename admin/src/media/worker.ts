@@ -10,7 +10,7 @@ import type { Payload } from 'payload'
 import { derivativeKey, limits, mediaPool, originalKey, temporaryRoot, type Media } from './model.ts'
 import { confirmVersion, fileProof, workerAudit, type MediaFiles } from './versions.ts'
 import type { DatabaseClient } from '../security/database.ts'
-import { extractPoster, optimizeImage, optimizeVideo } from './processing.ts'
+import { derivativeRecipe, extractPoster, HEVCUnavailable, optimizeImage, optimizeVideo } from './processing.ts'
 import { fetchMediaFile, requireMatchingBytes, revalidateObjects, storeMediaFile } from './objects.ts'
 
 async function cleanOldUploads() {
@@ -38,11 +38,12 @@ async function processJob(client: DatabaseClient, row: Media, dir: string) {
     await storeMediaFile(client, { id: row.id, scope: row.regional_id, actor: row.operador_processamento!,
       proof: origin, file: original, mime: row.mime!, recipe: 'origem', operation: 'processar' })
   }
-  const storeVerified = async (kind: string, file: string, mime: string) => {
+  const storeVerified = async (kind: 'otimizado' | 'miniatura' | 'poster', file: string, mime: string) => {
     const key = derivativeKey(row, kind)
     const proof = await fileProof(key, file)
     await storeMediaFile(client, { id: row.id, scope: row.regional_id, actor: row.operador_processamento!,
-      proof, file, mime, recipe: `${row.tipo}:${kind}:v1${kind === 'poster' ? ':' + Number(row.segundo ?? 0) : ''}`, operation: 'processar' })
+      proof, file, mime, recipe: kind === 'poster' ? derivativeRecipe('poster', Number(row.segundo ?? 0))
+        : derivativeRecipe(kind === 'miniatura' ? 'miniatura' : row.tipo === 'imagem' ? 'imagem' : 'video'), operation: 'processar' })
     return proof
   }
   let files: MediaFiles
@@ -84,7 +85,7 @@ async function processJob(client: DatabaseClient, row: Media, dir: string) {
       remux = result.canCopy
       optimized = await storeVerified('otimizado', video, 'video/mp4')
     }
-    const image = await extractPoster(video, dir, Number(row.segundo ?? 0), metrics)
+    const image = await extractPoster(video, dir, Number(row.segundo ?? 0), metrics, posterOnly ? undefined : duration ?? undefined)
     const poster = await storeVerified('poster', image, 'image/webp')
     files = { origem: origin, otimizado: optimized, miniatura: poster, poster }
     outputBytes = (await stat(video)).size
@@ -94,7 +95,10 @@ async function processJob(client: DatabaseClient, row: Media, dir: string) {
     files, width, height, duration,
     measures: {
       tipo: row.tipo, modo: posterOnly ? 'poster' : remux ? 'remux' : 'otimizacao',
-      entrada: (await stat(source)).size, saida: outputBytes, previa: previewBytes,
+      entrada: origin.tamanho, saida: outputBytes, previa: previewBytes, width, height, duration,
+      temporariosBytes: (await Promise.all((await readdir(dir)).map(name => stat(join(dir, name)))))
+        .reduce((total, file) => total + file.size, 0),
+      validacao: 'aprovada',
       ms: Math.round(performance.now() - started), rssWorkerKiB: process.resourceUsage().maxRSS,
       ...metrics,
     },
@@ -150,7 +154,9 @@ export async function workOnce(payload: Payload, beforeConfirm?: () => Promise<v
     let result: Awaited<ReturnType<typeof processJob>>
     try {
       result = await processJob(client, row, dir)
-    } catch {
+    } catch (error) {
+      const failure = error instanceof HEVCUnavailable ? 'formato_hevc' : 'processamento'
+      console.warn(JSON.stringify({ tipo: row.tipo, validacao: 'recusada', erro: failure }))
       await client.query('BEGIN')
       try {
         await workerAudit(client, row.operador_processamento, publicationEnvironment())
@@ -158,10 +164,10 @@ export async function workOnce(payload: Payload, beforeConfirm?: () => Promise<v
         await client.query(`
           UPDATE midias SET fase = CASE WHEN NOT $3 AND tentativa < $4 THEN 'pendente'::enum_midias_fase
             ELSE 'falhou'::enum_midias_fase END,
-            erro = CASE WHEN $3 THEN 'processamento' WHEN tentativa >= $4 THEN 'limite' END,
+            erro = CASE WHEN $3 THEN $5::text WHEN tentativa >= $4 THEN 'limite' END,
             expira = null, updated_at = now()
           WHERE id = $1 AND fase = 'processando' AND tentativa = $2
-        `, [row.id, row.tentativa, permitted, limits.attempts])
+        `, [row.id, row.tentativa, permitted, limits.attempts, failure])
         await client.query('COMMIT')
       } catch (error) {
         await client.query('ROLLBACK')

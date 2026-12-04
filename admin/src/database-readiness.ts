@@ -132,6 +132,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('agenda', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'capa_midia_id'),
           ('_agenda_v', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'version_capa_midia_id'),
           ('eventos', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'capa_midia_id,video_midia_id'),
+          ('eventos_galeria', 'midias_item_galeria', 'poc_proteger_item_galeria', 23, NULL),
+          ('filantropia_galeria', 'midias_item_galeria', 'poc_proteger_item_galeria', 23, NULL),
           ('eventos_galeria', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'midia_id,poster_id'),
           ('filantropia_galeria', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'midia_id,poster_id'),
           ('midias', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'posterior'),
@@ -282,6 +284,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM (VALUES
           ('poc_versao_midia_em_incidente(uuid)', 'd318b334901fc983329633cadb56ff0cfd7f69c2527be39f879f43a7ec32bddd'),
           ('poc_confirmar_midia_fisica(text,text)', '4e6aa12a35e83c81f05993ff39db6f4bc0455190ff163796f545fd5b7ec05c20'),
+          ('poc_proteger_item_galeria()', 'dabba8ed7307de106fba6eb21e1b39a035822ef10964bd98466459d23e0cfc59'),
           ('poc_validar_objetos_da_versao()', '906a499364b93f680cdb163b45b9047a8a7cdeb070ec08c8bfd175464c4aa71d'),
           ('poc_arquivar_midia(text,text)', 'e7d648b14500a6ebc08ac87527d33ab49c66400267d6e5bf089a3a56d7b53d77'),
           ('poc_fronteira_objeto_midia()', '6f48de728f5a42e363ada872465724af3515951a31bec1a5fa582b7260033a43'),
@@ -324,6 +327,12 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         WHERE NOT EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('public.' || expected.name)
           AND c.relkind='v' AND c.reloptions @> ARRAY['security_invoker=true']
           AND encode(sha256(convert_to(pg_get_viewdef(c.oid,true),'UTF8')),'hex')=expected.digest)
+      ) AND NOT EXISTS (
+        SELECT FROM unnest(ARRAY['eventos_galeria','filantropia_galeria']) AS gallery
+        WHERE NOT EXISTS (SELECT FROM pg_constraint c
+          WHERE c.conrelid=to_regclass('public.' || gallery) AND c.conname=gallery || '_posicao'
+          AND c.convalidated AND c.condeferrable AND c.condeferred
+          AND pg_get_constraintdef(c.oid)='UNIQUE (_parent_id, _order) DEFERRABLE INITIALLY DEFERRED')
       ) AND EXISTS (
         SELECT FROM pg_index i WHERE i.indexrelid=to_regclass('public.midias_objetos_dedup')
           AND i.indrelid=to_regclass('public.midias_objetos') AND i.indisvalid AND i.indisready AND i.indislive
@@ -340,6 +349,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_uso_midia_impedido(uuid,uuid,uuid,uuid,uuid,text,integer,text,timestamptz)',true),
           ('poc_versao_midia_em_incidente(uuid)',true),
           ('poc_confirmar_midia_fisica(text,text)',true),
+          ('poc_proteger_item_galeria()',false),
           ('poc_validar_objetos_da_versao()',false),
           ('poc_arquivar_midia(text,text)',true),
           ('poc_fronteira_objeto_midia()',false),

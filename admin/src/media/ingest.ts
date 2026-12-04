@@ -36,6 +36,7 @@ export async function detectMedia(file: string) {
   if (head.toString('ascii', 0, 4) === 'RIFF' && head.toString('ascii', 8, 12) === 'WEBP') return 'image/webp'
   if (head.toString('ascii', 4, 8) === 'ftyp') {
     const brand = head.toString('ascii', 8, 12)
+    if (/^(heic|heix|hevc|hevx|heim|heis|hevm|hevs|mif1|msf1)$/.test(brand)) return 'image/heic'
     if (brand === 'qt  ') return 'video/quicktime'
     if (/^(isom|iso[2-9]|mp4[12]|avc1|M4V )$/.test(brand)) return 'video/mp4'
   }

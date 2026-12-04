@@ -56,7 +56,9 @@ async function api(path: string, session?: Session, method = 'GET', body?: objec
 }
 
 async function json<T>(response: Response, expected = 200): Promise<T> {
-  assert.equal(response.status, expected, `${response.url.replace(base, '')}`)
+  if (response.status !== expected) {
+    assert.equal(response.status, expected, `${response.url.replace(base, '')}: ${await response.text()}`)
+  }
   return response.json() as Promise<T>
 }
 
@@ -576,6 +578,38 @@ test('troca de pôster, finalidade ou contexto invalida a autorização da galer
   await denied(await validate(), [400])
   await save(firstPoster.id, grant)
   await json(await validate())
+
+  const event = await write('eventos', geral, { titulo: 'Galeria mista com pôster contextual', regional: df.id,
+    videoMidia: video.id, galeria: [{ midia: video.id, poster: secondPoster.id }, { midia: firstPoster.id, altNoUso: 'Alt da galeria' }],
+  }, true)
+  const eventPath = `eventos/${event.id}`
+  const entries = event.galeria as Doc[]
+  const first = { id: entries[0].id, midia: video.id, poster: secondPoster.id }
+  const second = { id: entries[1].id, midia: firstPoster.id, altNoUso: 'Alt da galeria' }
+  await denied(await api(eventPath, geral, 'PATCH', { galeria: [first, first] }), [400])
+  await denied(await api('eventos', geral, 'POST', { titulo: 'Outro contexto', regional: df.id, galeria: [first] }), [400])
+  const reordered = await write(eventPath, geral, { galeria: [second, first] })
+  assert.deepEqual((reordered.galeria as Doc[]).map(row => row.id), [second.id, first.id])
+  assert.equal(reordered.videoMidia, video.id)
+  assert.equal((await json<Doc>(await api(`midias/${video.id}?depth=0`, geral))).posterior, video.posterior)
+  assert.equal((await json<Doc>(await api(`midias/${firstPoster.id}?depth=0`, geral))).alt, firstPoster.alt)
+  const stale = await fetch(base + '/api/' + eventPath, {
+    method: 'PATCH', headers: { Authorization: `JWT ${geral.token}`, 'Content-Type': 'application/json',
+      'If-Match': JSON.stringify('2000-01-01T00:00:00.000Z') }, body: JSON.stringify({ galeria: [first] }),
+  })
+  await denied(stale, [409])
+  const contenders = await Promise.all(['Alt de uma edição', 'Alt de outra edição'].map(altNoUso => fetch(base + '/api/' + eventPath, {
+    method: 'PATCH', headers: { Authorization: `JWT ${geral.token}`, 'Content-Type': 'application/json',
+      'If-Match': JSON.stringify(reordered.updatedAt) },
+    body: JSON.stringify({ galeria: [{ ...second, altNoUso }, first] }),
+  })))
+  assert.deepEqual(contenders.map(response => response.status).sort(), [200, 409])
+  await Promise.all(contenders.map(response => response.body?.cancel()))
+  const other = await write('eventos', geral, { titulo: 'Outro contexto para galeria', regional: df.id }, true)
+  await write(eventPath, geral, { galeria: [second] })
+  await assert.rejects(mediaPool(payload).query(
+    'INSERT INTO eventos_galeria (_parent_id,_order,id,midia_id,poster_id) VALUES ($1,1,$2,$3,$4)',
+    [other.id, first.id, first.midia, first.poster]), { code: '23514' })
 })
 
 test('utilização de galeria conserva identidade na ordenação e exige nova autorização na reinclusão', async () => {

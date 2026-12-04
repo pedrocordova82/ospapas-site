@@ -522,6 +522,21 @@ test('Trabalho interrompido pode ser retomado; falha temporária e repetição m
   assert.deepEqual(await readdir(join(dir, uploadsDir)), [])
 })
 
+test('HEIC recebe recusa explícita no envio e o estado informa apenas bytes confirmados', async () => {
+  const fixture = await readFile(new URL('fixtures/sintetico-hevc.heic', import.meta.url))
+  const asset = await reserve(df2, 'imagem-ficticia.jpg', fixture.length)
+  const path = `midias/${asset.uuid}`
+  const before = await json<{ fase: string; bytesReservados: number; bytesConfirmados: number }>(
+    await api(path + '/processamento', df2))
+  assert.equal(before.fase, 'reservada')
+  assert.equal(before.bytesReservados, fixture.length)
+  assert.equal(before.bytesConfirmados, 0)
+  const refused = await status(await api(path + '/envio', df2, 'PUT', fixture), [415])
+  assert.match(await refused.text(), /HEIC\/HEIF indisponível/)
+  assert.equal((await persisted(asset)).fase, 'falhou')
+  await status(await api(path + '/processamento', rj), [404])
+})
+
 test('Cotas reservadas são aplicadas e recuperadas após expiração', async () => {
   const asset = await reserve(rj, 'abandonado.mov', 200 * MiB, 'video')
   const candidate = { arquivo: 'proxima.mov', tipo: 'video', tamanho: 57 * MiB }
