@@ -62,6 +62,8 @@ let agenda: Doc
 let recovery: Awaited<ReturnType<typeof backup>>
 let archivedRelease: string
 let lateIncident: string
+let quotaBackup: object
+let reservedForBackup: number
 
 async function readyAsset(tipo: 'imagem' | 'video', bytes: Buffer, operator = regional) {
   const asset = await json<{ id: number; uuid: string }>(api('midias/reserva', operator, 'POST', {
@@ -486,6 +488,19 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
   }).png().toBuffer())
   const { rows: [independentRow] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [independent.id])
   const privateStore = storage()
+  const { cotas } = await json<{ cotas: { revisao: string } }>(api('configuracoes', general), 200)
+  const { rows: allocated } = await pool.query<{ regional: number | null; bytes: number }>(`
+    SELECT regional_id AS regional,sum(tamanho)::integer AS bytes FROM midias_cota_exp WHERE reservada OR utilizada GROUP BY regional_id
+  `)
+  const nationalBytes = (allocated.find(row => row.regional === null)?.bytes ?? 0) + 4096
+  const units = allocated.flatMap(row => row.regional == null ? [] : [{ unidade: row.regional, bytes: row.bytes + 4096 }])
+  quotaBackup = await json<object>(api('configuracoes/cotas', general, 'PUT', {
+    global: 1024 * 1024, nacional: nationalBytes, unidades: units,
+  }, { 'If-Match': JSON.stringify(cotas.revisao) }), 200)
+  const reserve = await json<{ id: number }>(api('midias/reserva', general, 'POST', {
+    arquivo: 'reserva-backup.png', tipo: 'imagem', tamanho: 256,
+  }), 201)
+  reservedForBackup = reserve.id
   const marker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave }))
   assert.ok(marker.VersionId)
   try {
@@ -646,6 +661,9 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
       restored.versions >= 1 && restored.media === 6 && restored.mediaVersions === 6 && restored.audit >= 2 && restored.published === 1)
+    assert.deepEqual(result.cotas, { revisao: '2', regime: 'distribuido', validacao: 'consistente' })
+    assert.deepEqual(JSON.parse(await query(runSQL, 'SELECT poc_politica_cotas_json()')), quotaBackup)
+    assert.equal(await query(runSQL, `SELECT tamanho FROM midias WHERE id=${reservedForBackup} AND fase='reservada' AND digest IS NULL`), '256')
     assert.ok(Number(await query(runSQL, 'SELECT count(*) FROM midias_autorizacoes')) >= 2)
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_revogacoes_evidencias')).rows.length, 0)
     const recoveredUse = JSON.parse(await query(runSQL, `

@@ -665,3 +665,32 @@ test('migração de integridade reconhece somente referências legadas existente
     await restricted.end()
   }
 })
+
+test('migração de cotas a partir da 04C.05.04 preserva envios e recusa guarda SQL alterada', async () => {
+  const { runtime, migrator } = await fixture('upgrade_cotas')
+  await applyLegacy(runtime, migrator, 19)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'cotas-legadas-')))
+  await query(run, `
+    INSERT INTO users(id,email,perfil,ativo) VALUES (91,'cotas@example.invalid','geral',true);
+    INSERT INTO midias(id,uuid,arquivo,tipo,tamanho,operador,fase,expira) VALUES
+      (91,gen_random_uuid(),'envio em aberto','imagem',150,91,'recebendo',now()-interval '1 minute'),
+      (92,gen_random_uuid(),'reserva vigente','imagem',150,91,'reservada',now()+interval '5 minutes'),
+      (93,gen_random_uuid(),'reserva vencida','imagem',150,91,'reservada',now()-interval '1 minute');
+  `)
+  const history = await query(run, 'SELECT json_agg(midias ORDER BY id) FROM midias')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, 'SELECT json_agg(midias ORDER BY id) FROM midias'), history)
+  assert.deepEqual(JSON.parse(await query(run, 'SELECT poc_politica_cotas_json()')), {
+    revisao: '1', regime: 'compartilhado', global: 536870912, nacional: null, unidades: [],
+  })
+  assert.equal(await query(run, 'SELECT string_agg(id::text,\',\' ORDER BY id) FROM midias_cota_exp WHERE reservada'), '91,92')
+  assert.equal(await query(run, 'SELECT midia_id FROM midias_envios_cota'), '91')
+  await query(run, 'ALTER TABLE public.midias DISABLE TRIGGER midias_guardar_cota')
+  try {
+    await assert.rejects(startup(runtime), /estruturas e migrações exigidas/)
+  } finally {
+    await query(run, 'ALTER TABLE public.midias ENABLE TRIGGER midias_guardar_cota')
+  }
+  await startup(runtime)
+})

@@ -104,7 +104,7 @@ export function databaseConflict(error: unknown): boolean {
   return 'cause' in error && databaseConflict(error.cause)
 }
 
-const monitored = new Set(['users', 'regionais', 'membros', 'agenda', 'eventos', 'diretoria', 'midias', 'publicacoes', 'auditoria', 'filantropia', 'tiposFilantropia', 'categoriasAtividades'])
+const monitored = new Set(['users', 'regionais', 'membros', 'agenda', 'eventos', 'diretoria', 'midias', 'publicacoes', 'auditoria', 'filantropia', 'tiposFilantropia', 'categoriasAtividades', 'configuracoes'])
 
 export async function auditDenial(req: PayloadRequest, status: number) {
   const entity = new URL(req.url ?? '', 'http://localhost').pathname.split('/')[2]

@@ -149,3 +149,20 @@ test('erros SQL com referências privadas de Filantropia são identificados ante
   assert.equal(privateActivityError({ cause: { table: 'filantropia' } }), true)
   assert.equal(privateActivityError({ query: 'SELECT id FROM eventos' }), false)
 })
+
+test('indicador de cota respeita limiares, zero e medição desconhecida', async () => {
+  const { capacityIndicator } = await import('../src/media/quotas.ts')
+  const usage = { regional: null, utilizados: 0, reservados: 0, inconclusos: 0, inconsistente: false, cota: 1000 }
+  for (const [usados, estado] of [[700,'normal'],[701,'preventivo'],[849,'preventivo'],[850,'alerta'],
+    [949,'alerta'],[950,'critico'],[999,'critico'],[1000,'limite_atingido'],[1001,'limite_atingido']] as const) {
+    assert.equal(capacityIndicator({ ...usage, reservados: usados }).estado, estado)
+  }
+  const empty = capacityIndicator({ ...usage, cota: 0 })
+  assert.equal(empty.percentual, null)
+  assert.equal(empty.disponivel, 0)
+  assert.equal(empty.estado, 'limite_atingido')
+  const unknown = capacityIndicator({ ...usage, inconsistente: true })
+  assert.equal(unknown.disponivel, null)
+  assert.equal(unknown.medicao, 'desconhecida')
+  assert.equal(capacityIndicator({ ...usage, reservados: 100, inconclusos: 100 }).disponivel, 900)
+})

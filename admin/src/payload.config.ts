@@ -9,6 +9,7 @@ import { privateActivityError } from './domain/activity-errors.ts'
 import { publicacoes } from './publication/queue.ts'
 import { midias } from './media/collection.ts'
 import { mediaPool } from './media/model.ts'
+import { capacityConflict, quotaEndpoints } from './media/quotas.ts'
 import { auditDenial, databaseConflict, protectCollection, readAudit } from './security/controls.ts'
 import { assertDatabaseReady } from './database-readiness.ts'
 import { bindSecurityTransactions } from './security/coordination.ts'
@@ -20,7 +21,7 @@ export function createConfig(
   return buildConfig({
     admin: { user: 'users' },
     collections: [...collections, midias, publicacoes].map(protectCollection),
-    endpoints: [readAudit],
+    endpoints: [readAudit, ...quotaEndpoints],
     logger: {
       destination: defaultLoggerOptions,
       options: {
@@ -38,7 +39,7 @@ export function createConfig(
     },
     hooks: {
       afterError: [async ({ error, req }) => {
-        const conflict = organizationConflict(error)
+        const conflict = capacityConflict(error) ?? organizationConflict(error)
         if (conflict) return { status: 409, response: { errors: [{ message: conflict }] } }
         if (databaseConflict(error)) {
           return { status: 409, response: { errors: [{ message: 'Conflito concorrente. Consulte o estado atual.' }] } }
