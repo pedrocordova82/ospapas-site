@@ -50,7 +50,6 @@ export function mediaPool(payload: Payload) {
 
 export const originalKey = (uuid: string) => `privado/originais/${uuid}`
 export const derivativeKey = (media: Media, kind: string) => `privado/derivados/${media.uuid}/${media.tentativa}/${kind}`
-export const reservation = Symbol('reserva validada de mídia')
 
 export function temporaryRoot(kind: 'worker' | 'envios') {
   const namespace = createHash('sha256').update(process.env.DATABASE_URL ?? '').digest('hex').slice(0, 24)

@@ -30,7 +30,7 @@ type Stream = {
 }
 type Probe = { streams: Stream[]; format: { duration: string; tags?: Record<string, string> } }
 
-const limitsVideo = { axis: 4096, area: 4096 * 2160, fps: 60 }
+export const limitsVideo = { axis: 4096, area: 4096 * 2160, fps: 60 }
 const recipes = {
   imagem: { axis: 1920, quality: 80, effort: 4 },
   miniatura: { axis: 320, quality: 76, effort: 3 },

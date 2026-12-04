@@ -108,6 +108,7 @@ export async function backup(payload: Payload) {
     const archive = join(dir, 'snapshot.dump')
     await client.query('BEGIN')
     await assertOperational(client)
+    await client.query('SELECT pg_advisory_xact_lock(502011)')
     // A leitura do pg_dump é compatível com SHARE. Escritores e novos workers aguardam.
     await client.query('SELECT public.poc_lock_backup()')
     const { rows: [busy] } = await client.query(`SELECT
@@ -257,6 +258,20 @@ export async function restore(payload: Payload, id: string, target: string, envi
       INSERT INTO poc_recovery_guard VALUES (1, true);
       UPDATE publicacoes SET estado = 'quarentena', expira = NULL WHERE estado IN ('pendente', 'processando', 'falhou');
       COMMIT`)
+    const hasQuotas = await query(run, "SELECT to_regclass('public.midias_politica_cotas') IS NOT NULL") === 't'
+    const cotas = hasQuotas ? JSON.parse(await query(run, `
+      WITH uso AS (SELECT regional_id,sum(tamanho) AS bytes,bool_or(inconsistente) AS indeterminado
+        FROM midias_cota_exp WHERE utilizada OR reservada GROUP BY regional_id)
+      SELECT json_build_object('revisao',p.revisao::text,'regime',CASE WHEN p.nacional IS NULL THEN 'compartilhado' ELSE 'distribuido' END,
+        'validacao',CASE WHEN (SELECT coalesce(sum(bytes),0) FROM uso)>p.global OR
+          (p.nacional IS NOT NULL AND p.nacional+(SELECT coalesce(sum(bytes),0) FROM midias_cotas_unidades)>p.global)
+          OR EXISTS (SELECT FROM uso u LEFT JOIN midias_cotas_unidades c ON c.unidade=u.regional_id
+            WHERE u.indeterminado OR u.bytes>CASE WHEN p.nacional IS NULL THEN 268435456
+              WHEN u.regional_id IS NULL THEN p.nacional ELSE coalesce(c.bytes,0) END)
+          OR EXISTS (SELECT FROM midias_cota_exp WHERE inconclusa)
+          THEN 'revisao_obrigatoria' ELSE 'consistente' END)
+      FROM midias_politica_cotas p WHERE p.id=1
+    `)) as { revisao: string; regime: string; validacao: string } : null
     const useHistory = await query(run, "SELECT to_regclass('public.midias_autorizacoes') IS NOT NULL") === 't'
     if (useHistory) {
       if (!catalog.autorizacoes) throw new Error('Backup sem o histórico protegido de autorizações.')
@@ -385,7 +400,7 @@ export async function restore(payload: Payload, id: string, target: string, envi
     await query(run, `INSERT INTO poc_audit (processo, ambiente, operacao, entidade, registro, resultado, correlacao)
       VALUES ('recuperacao', '${environment}', 'restaurar', 'backup', '${id}', 'quarentena', '${id}')`)
     await securityEvent(mediaPool(payload), 'restaurar', environment, id, 'sucesso')
-    return { id, quarantine, objects: catalog.objects.length, verifyMs, restoreMs,
+    return { id, quarantine, objects: catalog.objects.length, verifyMs, restoreMs, cotas,
       revocationsAfterBackup: revocations.later, promotion: 'revisao_obrigatoria',
       reconciliacaoIncidentes: 'revisao_obrigatoria',
       reconcileMs: Math.round(performance.now() - reconcileStart), operations: recovery.operations + store.operations,

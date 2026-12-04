@@ -192,6 +192,7 @@ export async function retainedMediaKey(client: DatabaseClient, key: string) {
 export async function storeMediaFile(client: DatabaseClient, input: {
   id: number; scope: number | null; actor: number; proof: ObjectProof; file?: string; mime: string;
   recipe: string; operation: 'envio' | 'processar' | 'reconciliar'; observedVersion?: string
+  settled?: () => Promise<void>
 }) {
   const { id, scope, actor, proof, file, mime, recipe, operation, observedVersion } = input
   const { bucket, destination } = storage()
@@ -201,6 +202,7 @@ export async function storeMediaFile(client: DatabaseClient, input: {
   let staged: string | undefined
   let committing = false
   let storageAttempted = false
+  let settled = false
   await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
   try {
     const namespace = [environment, destination, bucket, scope, recipe, digest, proof.tamanho, mime]
@@ -210,6 +212,7 @@ export async function storeMediaFile(client: DatabaseClient, input: {
     if (bound) {
       await checkPhysical(bound, proof)
       await client.query('COMMIT')
+      settled = true
       return
     }
     const compatible = operation === 'reconciliar' ? [] : (await client.query<ObjectIdentity>(`
@@ -246,6 +249,7 @@ export async function storeMediaFile(client: DatabaseClient, input: {
     if (!result.id) throw new ObjectIntegrityError()
     committing = true
     await client.query('COMMIT')
+    settled = true
   } catch (error) {
     // Só apagar a versão exata da escrita desta tentativa antes de qualquer commit.
     // Uma resposta incerta do armazenamento ou do commit exige reconciliação.
@@ -259,6 +263,9 @@ export async function storeMediaFile(client: DatabaseClient, input: {
         VALUES ($1,$2,'midia','reconciliar_tentativa','midias',$3,$4,'pendente',$5)`,
       [actor, environment, scope, String(id), randomUUID()]).catch(() => undefined)
     }
+    settled = !storageAttempted || cleaned
     throw error
+  } finally {
+    if (settled) await input.settled?.().catch(() => undefined)
   }
 }

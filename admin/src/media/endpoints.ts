@@ -1,4 +1,4 @@
-import { assertOperational, requireDirectConnection, session, type DatabaseClient } from '../security/database.ts'
+import { requireDirectConnection, session, type DatabaseClient } from '../security/database.ts'
 import { randomUUID } from 'node:crypto'
 import { mkdir, mkdtemp, rm } from 'node:fs/promises'
 import { join } from 'node:path'
@@ -9,14 +9,15 @@ import { sql } from '@payloadcms/db-postgres'
 import { grantUse, useID } from './uses.ts'
 import { eligiblePoster, validAlt } from './approval.ts'
 import { detectMedia, receiveBody } from './ingest.ts'
-import { limits, mediaPool, originalKey, reservation, temporaryRoot, type Media } from './model.ts'
+import { limits, mediaPool, originalKey, temporaryRoot, type Media } from './model.ts'
 import { confirmVersion, legacyFiles, verifyFile, type FileProof, type MediaFiles } from './versions.ts'
 import { checkMediaObject, fetchMediaFile, fetchMediaObject, physicalProof, revalidateObjects, storeMediaFile, verifyMediaIdentity } from './objects.ts'
 import { headObject, storage } from './storage.ts'
 import { auditContext, checkUnit, lockOperator } from '../security/controls.ts'
 import { publicationEnvironment } from '../publication/store.ts'
 import { processingAuthority } from './authorization.ts'
-import { coordinateSQL, reconcileSecurity, securitySuspended } from '../security/coordination.ts'
+import { capacityConflict, markUpload, mediaConsumption, mediaTransaction, settleUpload } from './quotas.ts'
+import { coordinateSQL, reconcileSecurity } from '../security/coordination.ts'
 
 async function operator(req: PayloadRequest) {
   const user = actor(req)
@@ -85,61 +86,27 @@ const reserve: Endpoint['handler'] = async req => {
   })) deny('Unidade indisponível.')
 
   requireDirectConnection()
-  const client = await mediaPool(req.payload).connect()
-  let locked = false
-  try {
-    const { rows: [lock] } = await client.query<{ acquired: boolean }>('SELECT pg_try_advisory_lock(502011) AS acquired')
-    locked = lock.acquired
-    if (!locked) throw new APIError('Outra reserva em andamento. Tente novamente.', 429)
-    const { rows: [usage] } = await client.query<{ global: string; regional: string; recente: string }>(`
-      SELECT
-        coalesce(sum(c.tamanho) FILTER (WHERE c.utilizada OR c.reservada), 0) AS global,
-        coalesce(sum(c.tamanho) FILTER (WHERE c.regional_id IS NOT DISTINCT FROM $1::integer
-          AND (c.utilizada OR c.reservada)), 0) AS regional,
-        (SELECT count(*) FROM midias WHERE operador = $2 AND created_at > now() - interval '1 minute') AS recente
-      FROM midias_cota_exp c
-    `, [regional ?? null, user.id])
-    if (Number(usage.recente) >= limits.requestsPerMinute) throw new APIError('Limite de reservas por minuto.', 429)
-    if (Number(usage.global) + tamanho > limits.global || Number(usage.regional) + tamanho > limits.regional) {
-      throw new APIError('Cota de originais e reservas excedida.', 409)
+  const uuid = randomUUID()
+  return mediaTransaction(req, async client => {
+    if (regional) {
+      const unit = await client.query('SELECT id FROM regionais WHERE id=$1 AND ativo FOR SHARE', [regional])
+      if (!unit.rowCount) deny('Unidade indisponível.')
     }
-    const uuid = randomUUID()
-    const expira = new Date(Date.now() + limits.uploadMinutes * 60_000).toISOString()
-    const doc = await req.payload.create({
-      collection: 'midias', overrideAccess: false, req, context: { mediaReservation: reservation },
-      data: { arquivo, tipo, tamanho, regional, uuid, operador: Number(user.id), fase: 'reservada', expira },
-    })
-    return Response.json({ id: doc.id, uuid, expira }, { status: 201 })
-  } finally {
-    try {
-      if (locked) await client.query('SELECT pg_advisory_unlock(502011)')
-    } finally {
-      client.release()
-    }
-  }
+    await client.query('SELECT pg_advisory_xact_lock(502011)')
+    const { rows: [rate] } = await client.query<{ recente: string }>(
+      "SELECT count(*) AS recente FROM midias WHERE operador=$1 AND created_at>clock_timestamp()-interval '1 minute'", [user.id])
+    if (Number(rate.recente) >= limits.requestsPerMinute) throw new APIError('Limite de reservas por minuto.', 429)
+    await auditContext(client, req)
+    const { rows: [doc] } = await client.query<{ id: number; expira: Date }>(`
+      INSERT INTO midias (uuid,arquivo,tipo,tamanho,regional_id,operador,fase,expira)
+      VALUES ($1,$2,$3,$4,$5,$6,'reservada',clock_timestamp()+make_interval(mins=>$7))
+      RETURNING id,expira
+    `, [uuid, arquivo, tipo, tamanho, regional ?? null, user.id, limits.uploadMinutes])
+    return Response.json({ id: doc.id, uuid, expira: doc.expira }, { status: 201 })
+  })
 }
 
-async function processingChange(
-  req: PayloadRequest,
-  change: (client: DatabaseClient) => Promise<void>,
-) {
-  const client = await mediaPool(req.payload).connect()
-  try {
-    await client.query('BEGIN ISOLATION LEVEL READ COMMITTED')
-    await assertOperational(client)
-    await lockOperator(client, req)
-    if (await securitySuspended(client, publicationEnvironment())) {
-      throw new APIError('Mudança de segurança pendente de reconciliação.', 503)
-    }
-    await change(client)
-    await client.query('COMMIT')
-  } catch (error) {
-    await client.query('ROLLBACK').catch(() => undefined)
-    throw error
-  } finally {
-    client.release()
-  }
-}
+const processingChange = mediaTransaction
 
 const upload: Endpoint['handler'] = async req => {
   const user = await operator(req)
@@ -154,7 +121,7 @@ const upload: Endpoint['handler'] = async req => {
   await processingChange(req, async client => {
     const taken = await client.query(`
       UPDATE midias SET fase = 'recebendo'
-      WHERE id = $1 AND fase = 'reservada' AND expira > now()
+      WHERE id = $1 AND fase = 'reservada' AND expira > clock_timestamp()
         AND operador = $2 AND regional_id IS NOT DISTINCT FROM $3::integer
     `, [doc.id, user.id, scope])
     if (!taken.rowCount) throw new APIError('Reserva expirada ou já utilizada.', 409)
@@ -171,10 +138,17 @@ const upload: Endpoint['handler'] = async req => {
     if (!mime?.startsWith(doc.tipo === 'imagem' ? 'image/' : 'video/')) {
       throw new APIError('Conteúdo incompatível com os formatos autorizados.', 415)
     }
+    const attempt = randomUUID()
+    await processingChange(req, async client => {
+      if (!await markUpload(client, Number(user.id), Number(doc.id), attempt, 'iniciar')) {
+        throw new APIError('A reserva expirou ou o envio já foi iniciado.', 409)
+      }
+    })
     const destination = await pool.connect()
     try {
       await storeMediaFile(destination, { id: Number(doc.id), scope, actor: Number(user.id),
-        proof: { chave: key, sha256: digest, tamanho: doc.tamanho }, file, mime, recipe: 'origem', operation: 'envio' })
+        proof: { chave: key, sha256: digest, tamanho: doc.tamanho }, file, mime, recipe: 'origem', operation: 'envio',
+        settled: () => settleUpload(destination, Number(user.id), Number(doc.id), attempt) })
     } finally {
       destination.release()
     }
@@ -182,7 +156,7 @@ const upload: Endpoint['handler'] = async req => {
       const queued = await client.query(`
         UPDATE midias SET fase = 'pendente', digest = $2, mime = $3, origem = $4,
           operador_processamento = $5, updated_at = now()
-        WHERE id = $1 AND fase = 'recebendo' AND expira > now()
+        WHERE id = $1 AND fase = 'recebendo' AND expira > clock_timestamp()
           AND operador = $5 AND regional_id IS NOT DISTINCT FROM $6::integer
       `, [doc.id, digest, mime, key, user.id, scope])
       if (!queued.rowCount) throw new APIError('A reserva expirou durante o envio.', 409)
@@ -191,10 +165,28 @@ const upload: Endpoint['handler'] = async req => {
   } catch (error) {
     await pool.query("UPDATE midias SET fase = 'falhou', erro = 'envio' WHERE id = $1 AND fase = 'recebendo'", [doc.id])
     if (error instanceof APIError) throw error
+    const conflict = capacityConflict(error)
+    if (conflict) throw new APIError(conflict, 409)
     throw new APIError('Falha ao receber o arquivo.', 422)
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+}
+
+const cancelReservation: Endpoint['handler'] = async req => {
+  const doc = await scopedMedia(req)
+  const user = actor(req)!
+  if (Number(user.id) !== doc.operador) deny('Esta reserva pertence a outra conta.')
+  await body(req, [])
+  await processingChange(req, async client => {
+    await auditContext(client, req)
+    const changed = await client.query(`
+      UPDATE midias SET fase='falhou',erro='cancelada',expira=null,updated_at=now()
+      WHERE id=$1 AND operador=$2 AND fase='reservada' AND expira>clock_timestamp()
+    `, [doc.id, user.id])
+    if (!changed.rowCount) throw new APIError('A reserva já expirou ou o envio já foi iniciado.', 409)
+  })
+  return Response.json({ fase: 'falhou', erro: 'cancelada' }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 const processingStatus: Endpoint['handler'] = async req => {
@@ -447,34 +439,6 @@ const archiveStatus: Endpoint['handler'] = async req => {
   return Response.json({ arquivada: row?.arquivada === true }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
-const mediaConsumption: Endpoint['handler'] = async req => {
-  if ((await operator(req)).perfil !== 'geral') deny()
-  const { rows: [consumption] } = await mediaPool(req.payload).query(`
-    WITH logical AS (
-      SELECT regional_id AS regional,
-        coalesce(sum(tamanho) FILTER (WHERE utilizada AND NOT reservada),0) AS utilizados,
-        coalesce(sum(tamanho) FILTER (WHERE reservada),0) AS reservados
-      FROM midias_cota_exp GROUP BY regional_id
-    ), versions AS (
-      SELECT v.id,v.regional_id,f.key AS papel,(f.value->>'tamanho')::bigint AS bytes,
-        f.value->>'chave' AS chave FROM midias_versoes v CROSS JOIN LATERAL jsonb_each(v.arquivos) f
-      WHERE NOT (f.key='miniatura' AND f.value=v.arquivos->'poster')
-    ), physical AS (
-      SELECT o.id,o.receita,o.tamanho,count(DISTINCT b.midia_id) AS ativos,
-        bool_or(v.id IS NOT NULL) AS retida FROM midias_objetos o
-      JOIN midias_objetos_vinculos b ON b.objeto_id=o.id LEFT JOIN versions v ON v.chave=b.chave_logica
-      GROUP BY o.id
-    )
-    SELECT coalesce((SELECT json_agg(logical ORDER BY regional NULLS FIRST) FROM logical),'[]') AS logico,
-      (SELECT json_build_object('retidos',coalesce(sum(bytes),0),
-        'derivados',coalesce(sum(bytes) FILTER (WHERE papel<>'origem'),0)) FROM versions) AS versoes,
-      (SELECT json_build_object('objetos',count(*),'bytes',coalesce(sum(tamanho),0),
-        'compartilhados',coalesce(sum(tamanho) FILTER (WHERE ativos>1),0),
-        'foraDeVersoes',coalesce(sum(tamanho) FILTER (WHERE NOT retida),0)) FROM physical) AS fisico
-  `)
-  return Response.json(consumption, { headers: { 'Cache-Control': 'private, no-store' } })
-}
-
 const poster: Endpoint['handler'] = async req => {
   const doc = await scopedMedia(req)
   const data = await body(req, ['imagem', 'segundo'])
@@ -660,6 +624,7 @@ export const mediaEndpoints: Endpoint[] = [
   { method: 'get', path: '/consumo', handler: mediaConsumption },
   { method: 'post', path: '/reserva', handler: reserve },
   { method: 'put', path: '/:uuid/envio', handler: upload },
+  { method: 'post', path: '/:uuid/cancelar-reserva', handler: cancelReservation },
   { method: 'get', path: '/:uuid/processamento', handler: processingStatus },
   { method: 'post', path: '/:uuid/repetir', handler: retry },
   { method: 'post', path: '/:uuid/publicar', handler: publish },
