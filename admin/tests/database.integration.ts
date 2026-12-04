@@ -7,6 +7,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { promisify } from 'node:util'
 import { getPayload, type Payload } from 'payload'
+import type { PostgresAdapter } from '@payloadcms/db-postgres'
 import { assertDisposableDatabase } from '../src/experimental.ts'
 import { mediaPool } from '../src/media/model.ts'
 import { migrationNames } from '../src/migrations/manifest.ts'
@@ -249,6 +250,10 @@ test('histórico completo não mascara coluna, índice ou função incompatívei
       'ALTER TABLE eventos DROP CONSTRAINT eventos_compromisso_unico; ALTER TABLE eventos ADD CONSTRAINT eventos_compromisso_unico UNIQUE (compromisso_id)'],
     ['ALTER TABLE midias_versoes DISABLE TRIGGER poc_versao_imutavel',
       'ALTER TABLE midias_versoes ENABLE TRIGGER poc_versao_imutavel'],
+    ['ALTER TABLE midias_objetos ALTER COLUMN versao_fisica DROP NOT NULL',
+      'ALTER TABLE midias_objetos ALTER COLUMN versao_fisica SET NOT NULL'],
+    ['ALTER TABLE membros DISABLE TRIGGER midias_atribuicao',
+      'ALTER TABLE membros ENABLE TRIGGER midias_atribuicao'],
     ['ALTER TABLE filantropia_galeria DISABLE TRIGGER poc_audit', 'ALTER TABLE filantropia_galeria ENABLE TRIGGER poc_audit'],
     ['ALTER TABLE membros ENABLE REPLICA TRIGGER poc_patente',
       'ALTER TABLE membros ENABLE TRIGGER poc_patente'],
@@ -596,4 +601,67 @@ test('retomadas exigem prova vinculada e histórico SQL imutável', async () => 
     await query(run, 'ALTER TABLE public.midias_retomadas ENABLE TRIGGER midias_retomada_imutavel')
   }
   await startup(source)
+})
+
+test('a evolução da 04C.05.02 preserva mídias e bloqueia escritas diretas de identidade e linhagem', async () => {
+  const { runtime, migrator } = await fixture('upgrade_objetos')
+  await applyLegacy(runtime, migrator, 15)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'objetos-legados-')))
+  await query(run, `INSERT INTO midias(id,uuid,arquivo,tipo,tamanho,operador,fase,digest)
+    VALUES (61,gen_random_uuid()::text,'foto histórica.png','imagem',100,13,'pronta',repeat('a',64))`)
+  const previous = await query(run, 'SELECT to_jsonb(m) FROM midias m WHERE id=61')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, 'SELECT to_jsonb(m) FROM midias m WHERE id=61'), previous)
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_objetos'), '0')
+  const { pg } = payload.db as unknown as PostgresAdapter
+  const restricted = new pg.Client({ connectionString: runtime.href })
+  const administrator = new pg.Client({ connectionString: migrator.href })
+  await Promise.all([restricted.connect(), administrator.connect()])
+  try {
+    for (const command of [
+      'UPDATE midias_objetos SET versao_fisica=versao_fisica',
+      'DELETE FROM midias_objetos_vinculos',
+      'TRUNCATE midias_objetos_incidentes',
+      'DELETE FROM midias_reaproveitamentos',
+      'UPDATE midias_arquivamentos SET arquivada=false',
+    ]) await assert.rejects(restricted.query(command), { code: '42501' })
+    await assert.rejects(administrator.query("INSERT INTO midias_objetos_vinculos VALUES ('fixture',61,gen_random_uuid())"),
+      { code: '23503' })
+  } finally {
+    await Promise.all([restricted.end(), administrator.end()])
+  }
+})
+
+test('migração de integridade reconhece somente referências legadas existentes e mantém o histórico', async () => {
+  const { runtime, migrator } = await fixture('upgrade_incidentes')
+  await applyLegacy(runtime, migrator, 16)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'incidentes-legados-')))
+  await query(run, `
+    INSERT INTO users(id,email,perfil,ativo) VALUES (81,'exemplo@example.invalid','geral',true);
+    INSERT INTO midias(id,uuid,arquivo,tipo,tamanho,operador,fase,mime,digest,origem)
+      VALUES (81,'11111111-2222-3333-4444-555555555555','histórica.webp','imagem',12,81,'pronta','image/webp',repeat('a',64),
+        'privado/originais/11111111-2222-3333-4444-555555555555');
+    INSERT INTO midias_versoes(id,midia_id,sequencia,arquivos,mime,largura,altura,confirmado_por,correlacao,origem_operacao)
+      SELECT '11111111-2222-3333-4444-555555555556', m.id,1,jsonb_build_object(
+        'origem',jsonb_build_object('chave',m.origem,'sha256',repeat('a',64),'tamanho',12),
+        'otimizado',jsonb_build_object('chave','privado/derivados/'||m.uuid||'/1/otimizado','sha256',repeat('b',64),'tamanho',12),
+        'miniatura',jsonb_build_object('chave','privado/derivados/'||m.uuid||'/1/miniatura','sha256',repeat('c',64),'tamanho',12)
+      ),m.mime,5,5,81,gen_random_uuid(),'reconciliar' FROM midias m WHERE m.id=81;
+  `)
+  const historic = await query(run, 'SELECT to_jsonb(v) FROM midias_versoes v WHERE midia_id=81')
+  await migrate(runtime, migrator)
+  await startup(runtime)
+  assert.equal(await query(run, 'SELECT to_jsonb(v) FROM midias_versoes v WHERE midia_id=81'), historic)
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_objetos_legados WHERE midia_id=81'), '3')
+  assert.equal(await query(run, 'SELECT count(*) FROM midias_objetos'), '0')
+  const { pg } = payload.db as unknown as PostgresAdapter
+  const restricted = new pg.Client({ connectionString: runtime.href })
+  await restricted.connect()
+  try {
+    await assert.rejects(restricted.query("INSERT INTO midias_objetos_legados VALUES (81,'chave posterior')"), { code: '42501' })
+    await assert.rejects(restricted.query("SELECT public.poc_confirmar_versao_midia(81,'reconciliar',0,'{}')"), { code: '42501' })
+  } finally {
+    await restricted.end()
+  }
 })

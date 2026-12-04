@@ -6,10 +6,13 @@ import sharp from 'sharp'
 import type { DatabaseClient } from '../security/database.ts'
 import { limits, originalKey, type Media } from './model.ts'
 import { hashFile, validateVideoDerivative, verifyOriginal } from './processing.ts'
-import { fetchFile } from './storage.ts'
+import { fetchMediaFile, physicalProof, type ObjectProof } from './objects.ts'
+export { retainedMediaKey } from './objects.ts'
+import { publicationEnvironment } from '../publication/store.ts'
+import { storage } from './storage.ts'
 import { detectMedia } from './ingest.ts'
 
-export type FileProof = { chave: string; sha256: string; tamanho: number }
+export type FileProof = ObjectProof
 export type MediaFiles = { origem: FileProof; otimizado: FileProof; miniatura: FileProof; poster?: FileProof }
 
 export async function fileProof(chave: string, file: string): Promise<FileProof> {
@@ -27,9 +30,11 @@ export async function confirmVersion(
   data: { arquivos?: MediaFiles; largura?: number | null; altura?: number | null; duracao?: number | null;
     posterior?: number | null; posterVersao?: string | null; tentativa?: number },
 ) {
+  const { destination, bucket } = storage()
   const { rows: [result] } = await client.query<{ id: string | null }>(
-    'SELECT public.poc_confirmar_versao_midia($1, $2, $3, $4) AS id',
-    [media.id, mode, media.geracao_divulgacao, data],
+    'SELECT public.poc_confirmar_midia_fisica($1,$2) AS id',
+    await physicalProof(client, 'confirmar_objetos_midia', media.id, mode, media.geracao_divulgacao, data,
+      publicationEnvironment(), destination, bucket),
   )
   return result.id
 }
@@ -39,29 +44,7 @@ export async function workerAudit(client: DatabaseClient, operator: number | nul
     set_config('poc.correlacao',$3,true)`, [String(operator ?? ''), environment, randomUUID()])
 }
 
-export async function retainedMediaKey(client: DatabaseClient, key: string) {
-  const result = await client.query(`SELECT 1 FROM midias_versoes v WHERE
-    v.arquivos->'origem'->>'chave' = $1 OR v.arquivos->'otimizado'->>'chave' = $1
-    OR v.arquivos->'miniatura'->>'chave' = $1 OR v.arquivos->'poster'->>'chave' = $1 LIMIT 1`, [key])
-  return Boolean(result.rowCount)
-}
-
-export async function verifyStoredFiles(files: MediaFiles) {
-  const dir = await mkdtemp(join(tmpdir(), 'ospapas-midia-integridade-'))
-  try {
-    const unique = new Map(Object.values(files).map(proof => [proof.chave, proof]))
-    let index = 0
-    for (const proof of unique.values()) {
-      const local = join(dir, String(index++))
-      await fetchFile(proof.chave, local, proof.tamanho)
-      await verifyFile(local, proof)
-    }
-  } finally {
-    await rm(dir, { recursive: true, force: true })
-  }
-}
-
-export async function legacyFiles(row: Media) {
+export async function legacyFiles(client: DatabaseClient, row: Media) {
   if (!row.origem || row.origem !== originalKey(row.uuid) || !row.otimizado || !row.miniatura ||
       (row.tipo === 'video' && !row.poster)) throw new Error('Referências legadas incompletas.')
   const escaped = row.uuid.replaceAll('-', '\\-')
@@ -73,7 +56,7 @@ export async function legacyFiles(row: Media) {
   try {
     const fetch = async (key: string, name: string, max: number) => {
       const local = join(dir, name)
-      await fetchFile(key, local, max)
+      await fetchMediaFile(client, key, local, max)
       return local
     }
     const original = await fetch(row.origem, 'original', limits[row.tipo])

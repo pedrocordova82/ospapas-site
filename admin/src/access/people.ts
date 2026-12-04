@@ -108,7 +108,7 @@ export const validatePerson: CollectionBeforeChangeHook = async ({ data, origina
   if (id && (changedUnit || id !== relationID(originalDoc?.[field])) &&
       !eligiblePoster(await photo(req, id), member ? unit : undefined, false)) {
     deny(member ? 'A foto deve ser da unidade do membro. Substitua ou desvincule a foto antes da transferência.'
-      : 'Selecione uma fotografia nacional pronta. O reaproveitamento regional de fotografias está indisponível.')
+      : 'Selecione uma fotografia nacional pronta ou reaproveitada pela Diretoria Nacional.')
   }
   return data
 }

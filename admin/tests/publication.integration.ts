@@ -1,3 +1,5 @@
+import { mediaIdentity } from '../src/media/objects.ts'
+import { fixtureMediaFile } from './media-fixture.ts'
 import { seedLegacyActivities, seedLegacyPeople, seedLegacyRelease } from './legacy-people-fixture.ts'
 import { connectFixture } from './fixture-db.ts'
 import { assertDisposableDatabase } from '../src/experimental.ts'
@@ -12,7 +14,7 @@ import { join } from 'node:path'
 import { after, before, test } from 'node:test'
 import { setTimeout as delay } from 'node:timers/promises'
 import { promisify } from 'node:util'
-import { DeleteObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
+import { DeleteObjectCommand, HeadObjectCommand, ListObjectsV2Command } from '@aws-sdk/client-s3'
 import { getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
@@ -295,7 +297,7 @@ test('Seleção regional autorizada gera JSON tipado e mídia aprovada, sem outr
   assert.deepEqual(snapshot.diretoria, [])
   const serialized = JSON.stringify(snapshot)
   assert.doesNotMatch(serialized, /@example|hash|session|privado\/|capaMidia|videoMidia|expira|operador|regional_id|Rascunho|sem aprovação/i)
-  const get = async (asset: Asset) => Buffer.from(await (await fetchObject(asset.otimizado)).Body!.transformToByteArray())
+  const get = async (asset: Asset) => Buffer.from(await (await fixtureMediaFile(mediaPool(payload), asset.otimizado)).Body!.transformToByteArray())
   await seedLegacyActivities(payload, currentStore, {
     agenda: agenda.id, event: event.id, unit: dfUnit.id, cover: await get(cover), video: await get(video),
   })
@@ -413,27 +415,67 @@ test('Derivado ausente ou incompatível e perda de aprovação da capa impedem a
   await repeat(pending)
   await run('falhou')
   assert.equal((await storedJob(pending)).erro, 'autorizacao_midia_revogada')
-  const saved = await fetchObject(dfCover.otimizado)
+  const unit = await write('regionais', geral, { nome: 'Sede para ensaio de integridade', tipo: 'regional', slug: 'pub-incidente-fisico' })
+  const pixels = await sharp({ create: { width: 35, height: 29, channels: 3, background: 'firebrick' } }).png().toBuffer()
+  const candidate = await asset(geral, 'imagem', pixels, unit.id)
+  await expect(await api(`midias/${candidate.uuid}/publicar`, geral, 'POST', { alt: 'Capa para o ensaio de integridade' }), 200)
+  const selection = await write(`regionais/${unit.id}`, geral, { sobre: 'Descrição fictícia', capaMidia: candidate.id }, true)
+  const confirmed = await enqueue(publication(selected('sedes', selection)))
+  const pool = mediaPool(payload)
+  const identity = await mediaIdentity(pool, candidate.otimizado)
+  assert.ok(identity)
+  const saved = await fixtureMediaFile(pool, candidate.otimizado)
   const backup = join(dir, 'backup.webp')
-  await writeFile(backup, Buffer.from(await saved.Body!.transformToByteArray()))
-  await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
-  const confirmed = await enqueue(publication(selected('sedes', dfUnit)), df)
-  await run('falhou')
-  assert.equal((await storedJob(confirmed)).erro, 'midia_ausente')
-  assert.deepEqual(await metadata(), afterApproval)
-  const active = await load()
-  assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
   const corrupted = join(dir, 'corrompido.webp')
+  await writeFile(backup, Buffer.from(await saved.Body!.transformToByteArray()))
   await writeFile(corrupted, Buffer.from('bytes diferentes da versão confirmada'))
-  await storeFile(dfCover.otimizado, corrupted, 'image/webp')
+  const { client: privateStorage, bucket: privateBucket } = storage()
+  const removeVersion = (VersionId?: string) => privateStorage.send(new DeleteObjectCommand({
+    Bucket: privateBucket, Key: identity.chave, VersionId,
+  }))
+
+  const versions: string[] = []
+  const retainID = (id?: string) => { assert.ok(id); versions.push(id) }
+  const result = await publishOnce(payload, 'dev', { beforeActivate: async () => {
+    retainID((await removeVersion()).VersionId)
+    retainID((await storeFile(identity.chave, corrupted, 'image/webp')).VersionId)
+  } })
+  assert.equal(result?.status, 'falhou')
+  assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
+  assert.deepEqual(await metadata(), afterApproval)
+  assert.equal(await mediaIdentity(pool, candidate.otimizado).then(o => o.incidente), true)
+
+  retainID((await removeVersion()).VersionId)
+  const replaced = await storeFile(identity.chave, backup, 'image/webp')
+  retainID(replaced.VersionId)
+  assert.notEqual(replaced.VersionId, identity.versao_fisica)
+  await repeat(confirmed)
+  await run('falhou')
+  assert.deepEqual(await metadata(), afterApproval)
+  for (const version of versions.reverse()) await removeVersion(version)
+  assert.equal((await privateStorage.send(new HeadObjectCommand({ Bucket: privateBucket, Key: identity.chave }))).VersionId,
+    identity.versao_fisica)
+  assert.deepEqual(Buffer.from(await (await fetchObject(identity.chave, undefined, identity.versao_fisica))
+    .Body!.transformToByteArray()), await readFile(backup))
   await repeat(confirmed)
   await run('falhou')
   assert.equal((await storedJob(confirmed)).erro, 'midia_invalida')
+  await expect(await api(`midias/${candidate.uuid}/arquivo/otimizado`, geral), 404)
   assert.deepEqual(await metadata(), afterApproval)
-  await storage().client.send(new DeleteObjectCommand({ Bucket: storage().bucket, Key: dfCover.otimizado }))
-  await storeFile(dfCover.otimizado, backup, 'image/webp')
-  await repeat(confirmed)
-  await run()
+  assert.equal(Number((await pool.query('SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id=$1', [identity.id])).rows[0].count), 1)
+  const active = await load()
+  assert.ok((await publicBytes(active.snapshot.sedes.find(row => row.id === stableID('sedes', dfUnit.id))!.capa!.arquivo)).length)
+
+  const missingPixels = await sharp({ create: { width: 41, height: 33, channels: 3, background: 'ivory' } }).png().toBuffer()
+  const unavailable = await asset(geral, 'imagem', missingPixels, unit.id)
+  await expect(await api(`midias/${unavailable.uuid}/publicar`, geral, 'POST', { alt: 'Capa ausente no ensaio' }), 200)
+  const otherSelection = await write(`regionais/${unit.id}`, geral, { capaMidia: unavailable.id }, true)
+  const missingJob = await enqueue(publication(selected('sedes', otherSelection)))
+  const missingIdentity = await mediaIdentity(pool, unavailable.otimizado)
+  await privateStorage.send(new DeleteObjectCommand({ Bucket: privateBucket, Key: missingIdentity.chave }))
+  await run('falhou')
+  assert.equal((await storedJob(missingJob)).erro, 'midia_ausente')
+  assert.deepEqual(await metadata(), afterApproval)
 })
 
 test('CAS rejeita ETag divergente e jobs antigos não substituem uma release mais nova', async () => {
@@ -675,11 +717,28 @@ test('HML e PRD usam destinos separados e não aceitam o ambiente de outro perfi
   process.env.POC_PUBLIC_ENV = 'hml'
   try {
     await assert.rejects(() => publishOnce(payload, 'prd'))
+    await run('falhou')
+    assert.equal((await storedJob(accepted)).erro, 'midia_invalida')
+    assert.equal(await hmlStore.pointer(), null)
+    const localUnit = await write('regionais', geral, {
+      nome: 'Sede do ensaio isolado', tipo: 'regional', slug: 'hml-ensaio-ficticio',
+    })
+    const bytes = await sharp({ create: { width: 21, height: 24, channels: 3, background: 'orchid' } }).png().toBuffer()
+    const hmlAsset = await json<{ id: number; uuid: string }>(
+      await api('midias/reserva', hmlUser, 'POST', { arquivo: 'hml.png', tipo: 'imagem', tamanho: bytes.length, regional: localUnit.id }, hml.base), 201)
+    await expect(await api(`midias/${hmlAsset.uuid}/envio`, hmlUser, 'PUT', bytes, hml.base), 202)
+    await workOnce(payload)
+    await expect(await api(`midias/${hmlAsset.uuid}/publicar`, hmlUser, 'POST', { alt: 'Sede no ensaio local' }, hml.base), 200)
+    const localContent = (await json<{ doc: Doc }>(await api(`regionais/${localUnit.id}`, hmlUser, 'PATCH',
+      { sobre: 'Descrição fictícia do ensaio', capaMidia: hmlAsset.id }, hml.base), 200)).doc
+    const isolated = await json<Enqueued>(await request({
+      ...publication(selected('sedes', localContent)), ambiente: 'hml',
+    }, hmlUser, undefined, hml.base), 202)
     await run()
+    assert.equal((await hmlStore.pointer())?.value.ativa.id, isolated.release)
   } finally {
     process.env.POC_PUBLIC_ENV = 'dev'
   }
-  assert.equal((await hmlStore.pointer())?.value.ativa.id, accepted.release)
   assert.equal(await prdStore.pointer(), null)
   assert.deepEqual(await metadata(), dev)
   await stop(hml.processHandle)
@@ -1244,6 +1303,55 @@ test('Diretoria e Filantropia recusam ativo revogado e aceitam o rascunho', asyn
   await write(`diretoria/${board.id}`, geral, { nomePublico: 'Diretoria em revisão' }, true)
   await write(`filantropia/${charity.id}`, geral, { descricao: 'Rascunho de revisão' }, true)
   await run()
+})
+
+test('linhagem nacional segue revogações de versão e ativo, com isolamento por utilização e deduplicação', async () => {
+  const unit = await write('regionais', geral, { nome: 'Sede para linhagem de teste', tipo: 'regional', slug: 'pub-linhagem' })
+  const pixels = await sharp({ create: { width: 37, height: 28, channels: 3, background: 'gold' } }).png().toBuffer()
+  const [source, same] = [
+    await asset(geral, 'imagem', pixels, unit.id),
+    await asset(geral, 'imagem', pixels, unit.id),
+  ]
+  const pool = mediaPool(payload)
+  const a = await mediaIdentity(pool, source.otimizado)
+  const b = await mediaIdentity(pool, same.otimizado)
+  assert.ok(a && b && a.id === b.id)
+  const member = await write('membros', geral, { titulo: 'Origem regional fictícia', regional: unit.id, patente: 2, ordem: 0, fotoMidia: source.id })
+  const reuse = () => api(`midias/${source.uuid}/reaproveitar-diretoria`, geral, 'POST', { membro: member.id })
+  const national = await json<{ id: number }>(await reuse(), 201)
+  const states = async () => (await pool.query<{ id: number; blocked: boolean }>(`
+    SELECT id,public.poc_uso_midia_impedido(NULL,uuid::uuid,versao_atual,NULL,NULL,NULL,NULL,NULL,NULL) AS blocked
+    FROM midias WHERE id=ANY($1::integer[]) ORDER BY id
+  `, [[source.id,same.id,national.id]])).rows
+  const { rows: [use] } = await pool.query<{ id: string }>(
+    "SELECT id FROM midias_uso_atual WHERE entidade='membros' AND registro=$1", [member.id])
+  assert.ok(use)
+  await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'utilizacao', midia: source.uuid,
+    uso: use.id, motivo: 'Revogação contextual de teste' })
+  await run()
+  assert.deepEqual((await states()).map(row => row.blocked), [false,false,false])
+  const { rows: [version] } = await pool.query<{ id: string }>('SELECT id FROM midias_vigentes WHERE midia_id=$1', [source.id])
+  await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'versao', midia: source.uuid,
+    versao: version.id, motivo: 'Revogação de versão de origem' })
+  assert.deepEqual((await states()).map(row => row.blocked), [true,false,true])
+  await expect(await reuse(), 409)
+  await run()
+  const { rows: [target] } = await pool.query<{ uuid: string }>('SELECT uuid FROM midias WHERE id=$1', [national.id])
+  await expect(await api(`midias/${target.uuid}/arquivar`, geral, 'POST'), 200)
+  await expect(await api(`midias/${target.uuid}/desarquivar`, geral, 'POST'), 200)
+  await expect(await api(`midias/${target.uuid}/publicar`, geral, 'POST', { alt: 'Tentativa após revogação' }), 409)
+  await expect(await api(`midias/${same.uuid}/publicar`, geral, 'POST', { alt: 'Foto de ativo independente' }), 200)
+
+  await pool.query("UPDATE midias SET fase='pendente' WHERE id=$1", [source.id])
+  await workOnce(payload)
+  const later = await json<{ id: number }>(await reuse(), 201)
+  const { rows: [nextNational] } = await pool.query<{ uuid: string }>('SELECT uuid FROM midias WHERE id=$1', [later.id])
+  await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: source.uuid,
+    motivo: 'Revogação global da origem' })
+  await expect(await api(`midias/${nextNational.uuid}/publicar`, geral, 'POST', { alt: 'Fotografia de origem revogada' }), 409)
+  await expect(await reuse(), 409)
+  await run()
+  assert.deepEqual((await states()).map(row => row.blocked), [true,false,true])
 })
 
 test('Consumidor independente mantém leitura durante queda administrativa e rejeita manifestos inválidos', async () => {

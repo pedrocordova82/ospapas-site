@@ -1,5 +1,5 @@
 import { createCipheriv, createDecipheriv, randomBytes } from 'node:crypto'
-import { CreateBucketCommand, GetObjectCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
+import { CreateBucketCommand, GetObjectCommand, PutBucketVersioningCommand, PutObjectCommand, S3Client } from '@aws-sdk/client-s3'
 import { localStorageEndpoint, requireExperimentalEnvironment } from '../config.ts'
 import { hash, type Environment } from '../publication/contract.ts'
 
@@ -40,6 +40,12 @@ export class RecoveryStorage {
     await this.client.send(new CreateBucketCommand({ Bucket: bucket }), { abortSignal: AbortSignal.timeout(30_000) })
   }
 
+  async versionQuarantine(bucket: string) {
+    this.operations++
+    await this.client.send(new PutBucketVersioningCommand({ Bucket: bucket, VersioningConfiguration: { Status: 'Enabled' } }),
+      { abortSignal: AbortSignal.timeout(30_000) })
+  }
+
   async get(key: string) {
     return (await this.readVersion(key)).bytes
   }
@@ -75,7 +81,7 @@ export class RecoveryStorage {
 
   async putObject(bucket: string, key: string, bytes: Buffer, type: string, etag?: string) {
     this.operations++
-    await this.client.send(new PutObjectCommand({
+    return await this.client.send(new PutObjectCommand({
       Bucket: bucket, Key: key, Body: bytes, ContentType: type, ...(etag ? { IfMatch: etag } : { IfNoneMatch: '*' }),
     }), { abortSignal: AbortSignal.timeout(30_000) })
   }
@@ -86,12 +92,16 @@ export class RecoveryStorage {
   }
 }
 
-export async function readObject(client: S3Client, bucket: string, key: string) {
-  const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key }), {
+export async function readObject(client: S3Client, bucket: string, key: string, version?: string) {
+  const response = await client.send(new GetObjectCommand({ Bucket: bucket, Key: key, VersionId: version }), {
     abortSignal: AbortSignal.timeout(30_000),
   })
   if (!response.Body) throw new Error('Objeto obrigatório sem conteúdo.')
   const stream = response.Body.transformToWebStream()
+  if (version !== undefined && (response.VersionId !== version || response.DeleteMarker)) {
+    await stream.cancel()
+    throw new Error('A versão física solicitada não foi confirmada.')
+  }
   if ((response.ContentLength ?? 0) > maximumObject + 28) {
     await stream.cancel()
     throw new Error('Objeto excede o limite da recuperação local.')

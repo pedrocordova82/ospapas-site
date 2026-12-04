@@ -7,7 +7,7 @@ import { relationID } from '../access/policies.ts'
 import { approvedPhoto, isApprovedVideo } from '../media/approval.ts'
 import { limits, mediaPool } from '../media/model.ts'
 import type { MediaFiles } from '../media/versions.ts'
-import { fetchFile } from '../media/storage.ts'
+import { fetchMediaFile, ObjectIntegrityError, requireMatchingBytes } from '../media/objects.ts'
 import { assertOperational, requireDirectConnection, type DatabaseClient } from '../security/database.ts'
 import { securitySuspended } from '../security/coordination.ts'
 import { publicationRefusal, type PublicationRequest } from './authorization.ts'
@@ -42,14 +42,15 @@ async function readApprovals(client: DatabaseClient, selected: PendingRow[], loc
       arquivos: MediaFiles | null; versao: string | null; geracao_divulgacao: string; uuid: string;
     }>(`
       SELECT m.uuid,m.tipo,m.fase,m.regional_id AS regional,m.digest,m.otimizado,m.publicado,m.alt,m.poster,m.posterior,
-        m.geracao_divulgacao,v.id AS versao,v.arquivos,v.poster_versao_id
+        m.geracao_divulgacao,v.id AS versao,v.arquivos,v.poster_versao_id,
+        public.poc_versao_midia_em_incidente(v.id) AS incidente
       FROM midias m LEFT JOIN midias_vigentes v ON v.midia_id=m.id WHERE m.id=$1
     `, [id])
     return asset
   }
   const source = (asset: Awaited<ReturnType<typeof load>>, kind: 'otimizado' | 'poster'): Source => {
     const proof = asset?.arquivos?.[kind]
-    if (!asset?.versao || !proof) throw new Refusal('midia_invalida')
+    if (!asset?.versao || !proof || asset.incidente) throw new Refusal('midia_invalida')
     return { uuid: asset.uuid, source: proof.chave, sha256: proof.sha256, tamanho: proof.tamanho, version: asset.versao, generation: asset.geracao_divulgacao }
   }
   const image = async (id: number, regional: number | undefined, contextualAlt?: string) => {
@@ -100,6 +101,7 @@ async function approvalSnapshot(client: DatabaseClient, selected: PendingRow[]) 
 }
 
 async function copyMedia(
+  client: DatabaseClient,
   store: ReleaseStore,
   proof: Source,
   extension: 'mp4' | 'webp',
@@ -112,16 +114,20 @@ async function copyMedia(
   const dir = await mkdtemp(join(tmpdir(), 'ospapas-pub-'))
   try {
     const filename = join(dir, 'derivado')
+    let bytes: Buffer
+    let digest: string
     try {
-      await fetchFile(source, filename, extension === 'mp4' ? limits.video : limits.imagem)
+      const fileProof = { ...proof, chave: source }
+      const identity = await fetchMediaFile(client, source, filename, extension === 'mp4' ? limits.video : limits.imagem, fileProof)
+      bytes = await readFile(filename)
+      digest = hash(bytes)
+      await requireMatchingBytes(identity, fileProof, bytes.length, digest)
     } catch (error) {
       if (missing(error)) throw new Refusal('midia_ausente')
+      if (error instanceof ObjectIntegrityError) throw new Refusal(error.missing ? 'midia_ausente' : 'midia_invalida')
       throw error
     }
     store.operations++
-    const bytes = await readFile(filename)
-    const digest = hash(bytes)
-    if (bytes.length !== proof.tamanho || digest !== proof.sha256) throw new Refusal('midia_invalida')
     const key = `midias/${digest}.${extension}`
     if (!bytes.length || revoked.has(key)) throw new Refusal('conteudo_revogado')
     try {
@@ -138,6 +144,7 @@ async function copyMedia(
 }
 
 async function patchSnapshot(
+  client: DatabaseClient,
   store: ReleaseStore,
   snapshot: Snapshot,
   selected: PendingRow[],
@@ -149,7 +156,7 @@ async function patchSnapshot(
   const copied = new Map<string, string>()
   const copy = async (proof: Source, extension: 'mp4' | 'webp') => {
     const key = `${proof.source}:${proof.sha256}`
-    if (!copied.has(key)) copied.set(key, await copyMedia(store, proof, extension, denied))
+    if (!copied.has(key)) copied.set(key, await copyMedia(client, store, proof, extension, denied))
     return copied.get(key)!
   }
   const removedUnits = new Set<string>()
@@ -238,7 +245,7 @@ async function prepareRelease(
       ancestors = targets.earlier
     } else {
       approvals = await approvalSnapshot(client, intent.registros)
-      await patchSnapshot(store, active.snapshot, intent.registros, revoked, approvals, active.origins)
+      await patchSnapshot(client, store, active.snapshot, intent.registros, revoked, approvals, active.origins)
     }
   }
   if (intent.acao === 'publicar' || intent.acao === 'restaurar') {
@@ -253,6 +260,7 @@ async function prepareRelease(
       await store.verifyMedia(key)
     } catch (error) {
       if (missing(error)) throw new Refusal('midia_ausente')
+      if (error instanceof ObjectIntegrityError) throw new Refusal(error.missing ? 'midia_ausente' : 'midia_invalida')
       throw error
     }
   }
@@ -394,7 +402,7 @@ export async function publishOnce(payload: Payload, environment = publicationEnv
           }
         }
         if (job.pedido.acao === 'publicar' || job.pedido.acao === 'restaurar') {
-          const issue = await snapshotMediaIssue(client, result.active)
+          const issue = await snapshotMediaIssue(client, result.active, true)
           if (issue) throw new Refusal(issue)
         }
         if (result.evaluate && JSON.stringify(await result.evaluate()) !== JSON.stringify(result.targets)) {
