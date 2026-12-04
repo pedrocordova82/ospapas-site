@@ -36,6 +36,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM (VALUES
           ('agenda', 'periodo', 'jsonb', false), ('_agenda_v', 'version_periodo', 'jsonb', false),
           ('eventos', 'periodo', 'jsonb', false), ('filantropia', 'periodo', 'jsonb', false),
+          ('eventos', 'revisao_galeria', 'character varying', true), ('filantropia', 'revisao_galeria', 'character varying', true),
           ('agenda', 'situacao', 'public.enum_agenda_situacao', false),
           ('_agenda_v', 'version_situacao', 'public.enum__agenda_v_version_situacao', false),
           ('filantropia', 'apresentacao', 'public.enum_filantropia_apresentacao', false),
@@ -134,6 +135,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('eventos', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'capa_midia_id,video_midia_id'),
           ('eventos_galeria', 'midias_item_galeria', 'poc_proteger_item_galeria', 23, NULL),
           ('filantropia_galeria', 'midias_item_galeria', 'poc_proteger_item_galeria', 23, NULL),
+          ('eventos', 'galeria_revisao', 'poc_avancar_revisao_galeria', 23, NULL),
+          ('filantropia', 'galeria_revisao', 'poc_avancar_revisao_galeria', 23, NULL),
+          ('eventos_galeria', 'galeria_revisao', 'poc_avancar_revisao_galeria', 31, NULL),
+          ('filantropia_galeria', 'galeria_revisao', 'poc_avancar_revisao_galeria', 31, NULL),
           ('eventos_galeria', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'midia_id,poster_id'),
           ('filantropia_galeria', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'midia_id,poster_id'),
           ('midias', 'midias_atribuicao', 'poc_proteger_atribuicao_midia', 23, 'posterior'),
@@ -285,6 +290,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_versao_midia_em_incidente(uuid)', 'd318b334901fc983329633cadb56ff0cfd7f69c2527be39f879f43a7ec32bddd'),
           ('poc_confirmar_midia_fisica(text,text)', '4e6aa12a35e83c81f05993ff39db6f4bc0455190ff163796f545fd5b7ec05c20'),
           ('poc_proteger_item_galeria()', 'dabba8ed7307de106fba6eb21e1b39a035822ef10964bd98466459d23e0cfc59'),
+          ('poc_avancar_revisao_galeria()', 'e135e8b5c2dad6ce05ddc17ed4c66f1922ef1dd9d7a9b9181ad2b5f06789c2a0'),
           ('poc_validar_objetos_da_versao()', '906a499364b93f680cdb163b45b9047a8a7cdeb070ec08c8bfd175464c4aa71d'),
           ('poc_arquivar_midia(text,text)', 'e7d648b14500a6ebc08ac87527d33ab49c66400267d6e5bf089a3a56d7b53d77'),
           ('poc_fronteira_objeto_midia()', '6f48de728f5a42e363ada872465724af3515951a31bec1a5fa582b7260033a43'),
@@ -312,6 +318,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           WHERE p.oid = to_regprocedure('public.' || expected.signature)
             AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = expected.digest
         )
+      ) AND EXISTS (
+        SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.poc_avancar_revisao_galeria()')
+          AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND NOT has_function_privilege(session_user,p.oid,'EXECUTE')
       ) AND EXISTS (
         SELECT FROM pg_catalog.pg_class
         WHERE oid = 'public.midias_vigentes'::regclass AND relkind = 'v'

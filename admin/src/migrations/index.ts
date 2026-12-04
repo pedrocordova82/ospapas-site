@@ -17,6 +17,7 @@ import * as retomadasMidias from './20261202_130221_retomadas_midias.ts'
 import * as objetosMidias from './20261202_130222_objetos_midias.ts'
 import * as integridadeMidias from './20261203_130223_integridade_midias.ts'
 import * as integridadeGalerias from './20261204_130224_integridade_galerias.ts'
+import * as revisaoGalerias from './20261204_130225_revisao_galerias.ts'
 import { migrationNames } from './manifest.ts'
 
 export const migrations = [
@@ -38,4 +39,5 @@ export const migrations = [
   { name: migrationNames[15], ...objetosMidias },
   { name: migrationNames[16], ...integridadeMidias },
   { name: migrationNames[17], ...integridadeGalerias },
+  { name: migrationNames[18], ...revisaoGalerias },
 ]

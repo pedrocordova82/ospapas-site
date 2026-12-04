@@ -176,3 +176,67 @@ test('VFR conserva a variação temporal e rejeita 61 fps e HDR fora do recorte'
     await rm(dir, { recursive: true, force: true })
   }
 })
+
+test('transcodificação VFR conserva os PTS e a sincronização do áudio e rejeita perdas relevantes', async () => {
+  const dir = await mkdtemp(join(tmpdir(), 'ospapas-transcodificar-vfr-'))
+  try {
+    const source = join(dir, 'vfr-pcm.mov')
+    const fixture = (file: string, excluded: number) => ffmpeg(['-f', 'lavfi', '-i', 'testsrc2=size=144x96:rate=30:duration=2',
+      '-itsoffset', '0.125', '-f', 'lavfi', '-i', 'sine=frequency=440:sample_rate=48000:duration=1.60',
+      '-vf', `select='not(eq(mod(n,5),${excluded}))',setsar=4/3`, '-fps_mode', 'passthrough',
+      '-c:v', 'libx264', '-threads', '2', '-c:a', 'pcm_s16le', '-output_ts_offset', '0.5', file])
+    fixture(source, 1)
+
+    const inspect = (file: string) => JSON.parse(execFileSync(process.env.POC_FFPROBE ?? 'ffprobe', [
+      '-v', 'error', '-show_streams', '-show_packets',
+      '-show_entries', 'stream=codec_name,index,time_base,start_time,duration,has_b_frames:packet=stream_index,pts_time',
+      '-of', 'json', file,
+    ], { encoding: 'utf8' })) as {
+      streams: { codec_name: string; index: number; time_base: string; start_time: string; duration: string; has_b_frames: number }[]
+      packets: { stream_index: number; pts_time: string }[]
+    }
+    const original = inspect(source)
+    const metrics = { ffmpegRssKiB: 0 }
+    const converted = await optimizeVideo(source, dir, metrics)
+    assert.equal(converted.canCopy, false)
+    const proof = await validateVideoDerivative(converted.optimized)
+    const output = inspect(converted.optimized)
+    const timestamps = (file: ReturnType<typeof inspect>) => file.packets.filter(p => p.stream_index === file.streams[0].index)
+      .map(p => Number(p.pts_time)).sort((a, b) => a - b)
+    const before = timestamps(original)
+    const after = timestamps(output)
+    const tick = (value: string) => { const [a, b] = value.split('/').map(Number); return a / b }
+    const videoTolerance = Math.min(tick(original.streams[0].time_base) + tick(output.streams[0].time_base), 0.001)
+    assert.ok(original.streams[0].has_b_frames > 0)
+    assert.equal(before[0], 0.5)
+    assert.equal(after[0], 0)
+    assert.equal(proof.frames, before.length)
+    assert.equal(after.length, before.length)
+    assert.ok(before.some((value, i) => i > 0 && value - before[i - 1] > 0.05))
+    assert.ok(before.every((pts, i) => Math.abs(pts - before[0] - (after[i] - after[0])) <= videoTolerance))
+    assert.ok(Math.abs(Number(original.streams[0].duration) - Number(output.streams[0].duration)) <= videoTolerance)
+    assert.equal(original.streams[1].codec_name, 'pcm_s16le')
+    assert.equal(proof.audio?.codec_name, 'aac')
+    const audioTolerance = videoTolerance + 2 / 48000 + 1 / 1000 + 1024 / 48000
+    const start = (file: ReturnType<typeof inspect>, times: number[]) => Number(file.streams[1].start_time) - times[0]
+    assert.ok(start(original, before) >= 0.12)
+    assert.ok(Math.abs(start(original, before) - start(output, after)) <= audioTolerance)
+    assert.ok(Math.abs(Number(original.streams[1].duration) - Number(output.streams[1].duration)) <= audioTolerance)
+    console.info('AV_LOCAL', before.length, converted.duration, start(original, before), start(output, after),
+      original.streams[1].duration, output.streams[1].duration, videoTolerance, audioTolerance)
+
+    const secondSource = join(dir, 'pts-alterados.mov')
+    fixture(secondSource, 2)
+    const altered = (await optimizeVideo(secondSource, await mkdtemp(join(dir, 'segunda-saida-')), metrics)).optimized
+    const alteredProof = await validateVideoDerivative(altered)
+    assert.equal(alteredProof.frames, proof.frames)
+    assert.equal(alteredProof.duration, proof.duration)
+    const reference = { timing: proof.timing, audioReencoded: false }
+    await assert.rejects(validateVideoDerivative(altered, metrics, reference), /linha do tempo/)
+    const noAudio = join(dir, 'sem-audio.mp4')
+    ffmpeg(['-i', converted.optimized, '-an', '-c:v', 'copy', '-movflags', '+faststart', noAudio])
+    await assert.rejects(validateVideoDerivative(noAudio, metrics, reference), /linha do tempo/)
+  } finally {
+    await rm(dir, { recursive: true, force: true })
+  }
+})

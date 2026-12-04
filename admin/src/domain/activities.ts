@@ -29,6 +29,15 @@ const confirmationFields: Field[] = [
 ]
 
 const galleryLimit = 100
+const galleryRevision = (domain: string, id: number, revision: unknown) => `${domain}:${id}:${revision}`
+const galleryRevisionField: Field = {
+  name: 'revisaoGaleria', type: 'text', admin: { readOnly: true },
+  access: { create: () => false, update: () => false },
+  hooks: { afterRead: [({ value, siblingData, collection }) => {
+    const id = relationID(siblingData.id)
+    return id && collection && typeof value === 'string' ? galleryRevision(collection.slug, id, value) : undefined
+  }] },
+}
 const gallery = (privateUse = false): Field => ({
   name: 'galeria', type: 'array', maxRows: galleryLimit,
   fields: [
@@ -47,7 +56,7 @@ export const agendaFields: Field[] = [
 ]
 export const eventFields: Field[] = [
   category, temporalField, { name: 'descricao', type: 'textarea' }, text('local'),
-  text('altNoUso'), text('cidade'), text('estado'), flag('destaque'), gallery(),
+  text('altNoUso'), text('cidade'), text('estado'), flag('destaque'), galleryRevisionField, gallery(),
   { name: 'reaproveitarCompromisso', type: 'number', virtual: true, admin: { hidden: true } },
 ]
 export const charityFields: Field[] = [
@@ -57,7 +66,7 @@ export const charityFields: Field[] = [
   { name: 'impacto', type: 'textarea' }, { name: 'quantidadeBeneficiarios', type: 'number', min: 0 },
   { name: 'publicoAtendidoInstituicao', type: 'number', min: 0 },
   { name: 'confirmacao', type: 'group', fields: confirmationFields },
-  gallery(true), flag('destaque'),
+  galleryRevisionField, gallery(true), flag('destaque'),
 ]
 
 const present = (v: unknown) => typeof v === 'string' && v.trim().length > 0
@@ -174,24 +183,26 @@ export const validateGalleryInput: CollectionBeforeOperationHook = ({ operation,
   submittedGalleryIds.set(req, ids as string[])
 }
 
-async function galleryIdentity(req: PayloadRequest, domain: Domain, original: RecordData | undefined, previous: Map<unknown, RecordData>) {
+async function galleryIdentity(req: PayloadRequest, domain: Domain, original: RecordData | undefined,
+  previous: Map<unknown, RecordData>, revisionRequired: boolean) {
   const ids = submittedGalleryIds.get(req)
-  if (!ids) return
   const parent = relationID(original?.id)
   const trx = await session(req)
-  if (parent && trx) {
+  if (parent) {
+    const expected = revisionRequired ? req.headers.get('if-match') : null
+    if (revisionRequired && expected === null) throw new APIError('Envie a revisão consultada da galeria em If-Match.', 428)
+    if (!trx) throw new APIError('A edição de galeria exige transação.', 409)
     const table = domain === 'eventos' ? sql`eventos` : sql`filantropia`
     const { rows: [current] } = await trx.execute(sql`
-      SELECT to_char(updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.MS"Z"') AS revision
-      FROM ${table} WHERE id=${parent} FOR UPDATE
+      SELECT revisao_galeria FROM ${table} WHERE id=${parent} FOR UPDATE
     `)
-    const expected = req.headers.get('if-match') ?? JSON.stringify(original?.updatedAt)
-    if (current?.revision !== original?.updatedAt || expected !== JSON.stringify(current?.revision)) {
+    const revision = current && galleryRevision(domain, parent, current.revisao_galeria)
+    if (!revision || revision !== original?.revisaoGaleria || (expected !== null && expected !== JSON.stringify(revision))) {
       throw new APIError('O registro mudou. Consulte a versão atual antes de editar.', 409)
     }
   }
-  const reused = ids.filter(id => !previous.has(id))
-  if (!reused.length) return
+  const reused = ids?.filter(id => !previous.has(id))
+  if (!reused?.length) return
   if (!trx || !parent) invalid('Uma nova atribuição recebe sua identidade no servidor.')
   const { rows: matches } = await trx!.execute(sql`
     SELECT item FROM midias_utilizacoes WHERE entidade=${domain} AND registro=${parent}
@@ -200,7 +211,7 @@ async function galleryIdentity(req: PayloadRequest, domain: Domain, original: Re
   if (matches.length !== reused.length) invalid('Identidade de item indisponível neste contexto.')
 }
 
-export const validateActivity: CollectionBeforeChangeHook = async ({ data, originalDoc, collection, req }) => {
+export const validateActivity: CollectionBeforeChangeHook = async ({ data, originalDoc, collection, operation, req }) => {
   const domain = collection.slug as Domain
   if (!actor(req) || (domain === 'filantropia' && !geral({ req }))) deny()
   if (domain === 'eventos' && data.reaproveitarCompromisso != null) {
@@ -239,16 +250,23 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
     if (entry?.permitido !== true) invalid('Informe uma categoria ativa e aplicável ao módulo.')
   }
   const regional = relationID(doc.regional)
-  const gallerySubmitted = Object.hasOwn(data, 'galeria')
+  const gallerySubmitted = submittedGalleryIds.has(req) || (operation === 'create' && Array.isArray(data.galeria))
   const contextChanged = domain === 'filantropia' && Boolean(originalDoc?.id) &&
     (regional !== relationID(originalDoc?.regional) ||
       (doc.responsabilidadeRegional === true) !== (originalDoc?.responsabilidadeRegional === true))
-  if (gallerySubmitted || (contextChanged && entries(doc.galeria).length > 0)) {
-    const previousRows = new Map(entries(originalDoc?.galeria).map(row => [row.id, row]))
-    if (gallerySubmitted) await galleryIdentity(req, domain, originalDoc, previousRows)
+  const eligibilityChanged = domain !== 'agenda' && Boolean(originalDoc?.id) &&
+    (doc.ativo !== false) !== (originalDoc?.ativo !== false)
+  const previousGallery = operation === 'update' ? entries(originalDoc?.galeria) : []
+  const previousRows = new Map(previousGallery.map(row => [row.id, row]))
+  if (domain !== 'agenda' && (operation === 'update' || gallerySubmitted)) {
+    // O Payload pode gravar a galeria da leitura inicial mesmo se o cliente omitir o campo.
+    const revisionRequired = gallerySubmitted || ((contextChanged || eligibilityChanged) && previousRows.size > 0)
+    await galleryIdentity(req, domain, operation === 'update' ? originalDoc : undefined, previousRows, revisionRequired)
+  }
+  if (gallerySubmitted || previousGallery.length > 0) {
     const verifiedItems = new Set<number>()
     confirmedRows.set(req, verifiedItems)
-    data.galeria = await Promise.all(entries(doc.galeria).map(async (row, index) => {
+    data.galeria = await Promise.all((gallerySubmitted ? entries(doc.galeria) : previousGallery).map(async (row, index) => {
       if (gallerySubmitted) {
         rejectNested(row.midia)
         rejectNested(row.poster)
@@ -281,6 +299,7 @@ export const validateActivity: CollectionBeforeChangeHook = async ({ data, origi
     }))
     doc.galeria = data.galeria
   }
+  if (domain !== 'agenda') delete data.revisaoGaleria
   if (domain === 'filantropia') {
     const trx = await session(req)
     if (!trx) throw new APIError('Validação exige transação.', 409)
