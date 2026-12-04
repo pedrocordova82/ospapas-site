@@ -99,11 +99,12 @@ async function stop(processHandle: ChildProcess) {
   processes.delete(processHandle)
 }
 
-async function api(path: string, session?: Session, method = 'GET', body?: object | Buffer, target = admin, key?: string) {
+async function api(path: string, session?: Session, method = 'GET', body?: object | Buffer, target = admin, key?: string, revision?: unknown) {
   const headers = new Headers()
   if (session) headers.set('Authorization', `JWT ${session.token}`)
   if (body) headers.set('Content-Type', Buffer.isBuffer(body) ? 'application/octet-stream' : 'application/json')
   if (key) headers.set('Idempotency-Key', key)
+  if (revision !== undefined) headers.set('If-Match', JSON.stringify(revision))
   return fetch(`${target}/api/${path}`, {
     method, headers, body: Buffer.isBuffer(body) ? new Uint8Array(body) : body ? JSON.stringify(body) : undefined,
     signal: AbortSignal.timeout(15_000),
@@ -131,8 +132,8 @@ const retry = (job: Enqueued, user: Session) => api(`publicacoes/${job.id}/repet
 const repeat = async (job: Enqueued, user = geral) => expect(await retry(job, user), 202)
 const storedJob = async (job: Enqueued) => (await mediaPool(payload).query<Row>('SELECT estado, erro, tentativas FROM publicacoes WHERE id = $1', [job.id])).rows[0]
 
-async function write(path: string, user: Session, data: object, update = false) {
-  return (await json<{ doc: Doc }>(await api(path, user, update ? 'PATCH' : 'POST', data), update ? 200 : 201)).doc
+async function write(path: string, user: Session, data: object, update = false, revision?: unknown) {
+  return (await json<{ doc: Doc }>(await api(path, user, update ? 'PATCH' : 'POST', data, admin, undefined, revision), update ? 200 : 201)).doc
 }
 
 async function signIn(email: string, pass: string, target = admin) {
@@ -1292,7 +1293,7 @@ test('Diretoria e Filantropia recusam ativo revogado e aceitam o rascunho', asyn
   const [{ id }] = charity.galeria as { id: string }[]
   await write(`filantropia/${charity.id}`, geral, { galeria: [{ id, midia: image.id, divulgacao: {
     situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'evidencia_teste',
-  } }] }, true)
+  } }] }, true, charity.revisaoGaleria)
   await expect(await api(`filantropia/${charity.id}/validar-publicacao`, geral, 'POST'), 200)
   await enqueue({ ambiente: 'dev', acao: 'revogar_midia', alcance: 'ativo', midia: image.uuid,
     motivo: 'Revogação nacional para validação transversal' })

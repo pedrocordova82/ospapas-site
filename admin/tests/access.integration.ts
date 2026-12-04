@@ -46,17 +46,20 @@ let eventoRJ: Doc
 let nacional: Doc
 let diretor: Doc
 
-async function api(path: string, session?: Session, method = 'GET', body?: object) {
+async function api(path: string, session?: Session, method = 'GET', body?: object, revision?: unknown) {
   const headers = new Headers()
   if (session) headers.set('Authorization', `JWT ${session.token}`)
   if (body) headers.set('Content-Type', 'application/json')
+  if (revision !== undefined) headers.set('If-Match', JSON.stringify(revision))
   return fetch(base + '/api/' + path, {
     method, headers, body: body ? JSON.stringify(body) : undefined, signal: AbortSignal.timeout(10_000),
   })
 }
 
 async function json<T>(response: Response, expected = 200): Promise<T> {
-  assert.equal(response.status, expected, `${response.url.replace(base, '')}`)
+  if (response.status !== expected) {
+    assert.equal(response.status, expected, `${response.url.replace(base, '')}: ${await response.text()}`)
+  }
   return response.json() as Promise<T>
 }
 
@@ -65,8 +68,8 @@ async function denied(response: Response, statuses = [401, 403, 404]) {
   await response.body?.cancel()
 }
 
-async function write(path: string, session: Session, data: object, create = false) {
-  const response = await api(path, session, create ? 'POST' : 'PATCH', data)
+async function write(path: string, session: Session, data: object, create = false, revision?: unknown) {
+  const response = await api(path, session, create ? 'POST' : 'PATCH', data, revision)
   return (await json<{ doc: Doc }>(response, create ? 201 : 200)).doc
 }
 
@@ -476,49 +479,54 @@ test('divulgação de mídia exige verificação explícita por uso, versão e a
   }, true)
   const eventPath = `eventos/${event.id}`
   await denied(await api(eventPath + '/validar-publicacao', geral, 'POST'), [403])
-  await write(eventPath, geral, { altNoUso: describe, galeria: assets.map(midia => ({ midia })) })
+  await write(eventPath, geral, { altNoUso: describe, galeria: assets.map(midia => ({ midia })) }, false, event.revisaoGaleria)
   await json(await api(eventPath + '/validar-publicacao', geral, 'POST'))
   await denied(await api('eventos', brasilia, 'POST', { galeria: [{ midia: assets[0] }] }), [403])
   const fields = { titulo: 'Ação histórica', cidade: 'Cidade fictícia', estado: 'DF', descricao: 'Descrição fictícia',
     periodo: { inicio: { ano: 1981 } }, apresentacao: 'historica' }
   const action = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0] }] }, true)
   const path = `filantropia/${action.id}`
+  let current = action
+  const edit = async (data: object) => current = await write(path, geral, data, false, current.revisaoGaleria)
   const validate = () => api(path + '/validar-publicacao', geral, 'POST')
   await denied(await validate(), [400])
   const item = (action.galeria as Doc[])[0]
-  await denied(await api(path, geral, 'PATCH', { regional: df.id }), [403])
+  await denied(await api(path, geral, 'PATCH', { regional: df.id }, current.revisaoGaleria), [403])
   const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'uso_interno_ficticio' }
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
   await json(await validate())
   const recorded = (await json<Doc>(await api(path, geral))).galeria as Doc[]
   await pool.query("UPDATE midias SET otimizado = 'fixture/nova-versao' WHERE id = $1", [assets[0]])
   await denied(await validate(), [400])
   await pool.query('UPDATE midias SET otimizado=$2 WHERE id=$1', [assets[0], first.otimizado])
   await denied(await validate(), [400])
-  const invalidatedVersion = await write(path, geral, { galeria: [{ id: item.id, midia: assets[0] }] })
+  const invalidatedVersion = await edit({ galeria: [{ id: item.id, midia: assets[0] }] })
   assert.equal(((invalidatedVersion.galeria as Doc[])[0].divulgacao as Doc).situacao, 'pendente')
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[0], divulgacao: grant }] })
   await json(await validate())
   const clone = await write('filantropia', geral, { ...fields, galeria: [{ midia: assets[0], divulgacao: recorded[0].divulgacao }] }, true)
   await denied(await api(`filantropia/${clone.id}/validar-publicacao`, geral, 'POST'), [400])
-  await write(path, geral, { descricao: 'Revisão editorial com mesma divulgação' })
+  const unchangedGallery = current.galeria
+  const editorial = await write(path, geral, { descricao: 'Revisão editorial com mesma divulgação' })
+  assert.deepEqual(editorial.galeria, unchangedGallery)
+  current = editorial
   await json(await validate())
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0], altNoUso: describe }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[0], altNoUso: describe }] })
   await json(await validate())
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1] }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[1] }] })
   await denied(await validate(), [400])
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[0] }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[0] }] })
   await denied(await validate(), [400])
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
   await json(await validate())
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: { situacao: 'revogada' } }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[1], divulgacao: { situacao: 'revogada' } }] })
   await denied(await validate(), [400])
-  const edited = await write(path, geral, {
+  const edited = await edit({
     galeria: [{ id: item.id, midia: assets[1], altNoUso: describe, divulgacao: { situacao: 'autorizada', finalidade: 'site_institucional' } }],
   })
   assert.equal(((edited.galeria as Doc[])[0].divulgacao as Doc).situacao, 'revogada')
   await denied(await validate(), [400])
-  await write(path, geral, { galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
+  await edit({ galeria: [{ id: item.id, midia: assets[1], divulgacao: grant }] })
   await json(await validate())
   const { rows: [revocation] } = await pool.query(`
     SELECT novo, operador, correlacao FROM poc_audit WHERE entidade = 'filantropia_galeria'
@@ -548,8 +556,9 @@ test('troca de pôster, finalidade ou contexto invalida a autorização da galer
   const validate = () => api(path + '/validar-publicacao', geral, 'POST')
   const { id } = (action.galeria as Doc[])[0]
   const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'poster_verificado' }
-  const save = (poster: number, divulgacao?: object) =>
-    write(path, geral, { galeria: [{ id, midia: video.id, poster, divulgacao }] })
+  let current = action
+  const edit = async (data: object) => current = await write(path, geral, data, false, current.revisaoGaleria)
+  const save = (poster: number, divulgacao?: object) => edit({ galeria: [{ id, midia: video.id, poster, divulgacao }] })
 
   await save(firstPoster.id, grant)
   await json(await validate())
@@ -570,12 +579,52 @@ test('troca de pôster, finalidade ou contexto invalida a autorização da galer
   await save(firstPoster.id, { finalidade: 'site_institucional' })
   await denied(await validate(), [400])
   await save(firstPoster.id, grant)
-  await write(path, geral, { responsabilidadeRegional: true })
+  await denied(await api(path, geral, 'PATCH', { responsabilidadeRegional: true }), [428])
+  await json(await validate())
+  await edit({ responsabilidadeRegional: true })
   await denied(await validate(), [400])
-  await write(path, geral, { responsabilidadeRegional: false })
+  await edit({ responsabilidadeRegional: false })
   await denied(await validate(), [400])
   await save(firstPoster.id, grant)
   await json(await validate())
+
+  const event = await write('eventos', geral, { titulo: 'Galeria mista com pôster contextual', regional: df.id,
+    videoMidia: video.id, galeria: [{ midia: video.id, poster: secondPoster.id }, { midia: firstPoster.id, altNoUso: 'Alt da galeria' }],
+  }, true)
+  const eventPath = `eventos/${event.id}`
+  const entries = event.galeria as Doc[]
+  const first = { id: entries[0].id, midia: video.id, poster: secondPoster.id }
+  const second = { id: entries[1].id, midia: firstPoster.id, altNoUso: 'Alt da galeria' }
+  await denied(await api(eventPath, geral, 'PATCH', { galeria: [first, first] }), [400])
+  await denied(await api('eventos', geral, 'POST', { titulo: 'Outro contexto', regional: df.id, galeria: [first] }), [400])
+  const reordered = await write(eventPath, geral, { galeria: [second, first] }, false, event.revisaoGaleria)
+  assert.deepEqual((reordered.galeria as Doc[]).map(row => row.id), [second.id, first.id])
+  assert.equal(reordered.videoMidia, video.id)
+  assert.equal((await json<Doc>(await api(`midias/${video.id}?depth=0`, geral))).posterior, video.posterior)
+  assert.equal((await json<Doc>(await api(`midias/${firstPoster.id}?depth=0`, geral))).alt, firstPoster.alt)
+  const seenBySecond = await json<Doc>(await api(eventPath, brasilia2))
+  assert.equal(seenBySecond.revisaoGaleria, reordered.revisaoGaleria)
+  await denied(await api(eventPath, brasilia2, 'PATCH', { galeria: [first] }, event.revisaoGaleria), [409])
+  const contenders = await Promise.all(['Alt de uma edição', 'Alt de outra edição'].map((altNoUso, index) =>
+    api(eventPath, index === 0 ? brasilia : brasilia2, 'PATCH', { galeria: [{ ...second, altNoUso }, first] }, seenBySecond.revisaoGaleria)))
+  assert.deepEqual(contenders.map(response => response.status).sort(), [200, 409])
+  const winner = (await json<{ doc: Doc }>(contenders.find(response => response.ok)!)).doc
+  await Promise.all(contenders.filter(response => !response.ok).map(response => response.body?.cancel()))
+  await denied(await api(eventPath, brasilia2, 'PATCH', { galeria: [first] }, seenBySecond.revisaoGaleria), [409])
+  await denied(await api(eventPath, brasilia2, 'PATCH', { galeria: [first], revisaoGaleria: winner.revisaoGaleria }), [428])
+  const preserved = await json<Doc>(await api(eventPath, brasilia2))
+  assert.deepEqual(preserved.galeria, winner.galeria)
+  assert.equal(preserved.revisaoGaleria, winner.revisaoGaleria)
+  await pool.query('UPDATE eventos_galeria SET alt_no_uso=$1 WHERE id=$2', ['Alteração SQL autorizada de teste', second.id])
+  const sameTimestamp = await json<Doc>(await api(eventPath, brasilia2))
+  assert.equal(sameTimestamp.updatedAt, preserved.updatedAt)
+  assert.notEqual(sameTimestamp.revisaoGaleria, preserved.revisaoGaleria)
+  await denied(await api(eventPath, brasilia2, 'PATCH', { galeria: [first] }, preserved.revisaoGaleria), [409])
+  const other = await write('eventos', geral, { titulo: 'Outro contexto para galeria', regional: df.id }, true)
+  await write(eventPath, geral, { galeria: [second] }, false, sameTimestamp.revisaoGaleria)
+  await assert.rejects(mediaPool(payload).query(
+    'INSERT INTO eventos_galeria (_parent_id,_order,id,midia_id,poster_id) VALUES ($1,1,$2,$3,$4)',
+    [other.id, first.id, first.midia, first.poster]), { code: '23514' })
 })
 
 test('utilização de galeria conserva identidade na ordenação e exige nova autorização na reinclusão', async () => {
@@ -590,7 +639,8 @@ test('utilização de galeria conserva identidade na ordenação e exige nova au
   const gallery = action.galeria as Doc[]
   const grant = { situacao: 'autorizada', finalidade: 'site_institucional', verificar: true, evidencia: 'referencia_privada' }
   const row = (item: Doc, divulgacao?: object) => ({ id: item.id, midia: item.midia, divulgacao })
-  await write(path, geral, { galeria: [row(gallery[0], grant), row(gallery[1], grant)] })
+  let current = await write(path, geral, { galeria: [row(gallery[0], grant), row(gallery[1], grant)] }, false, action.revisaoGaleria)
+  const edit = async (data: object) => current = await write(path, geral, data, false, current.revisaoGaleria)
   const query = async () => {
     const { rows } = await mediaPool(payload).query(`
       SELECT u.id,u.item,u.revisao,a.estado,a.autorizacao
@@ -602,15 +652,27 @@ test('utilização de galeria conserva identidade na ordenação e exige nova au
   const original = await query()
   assert.equal(original.length, 2)
   assert.ok(original.every(entry => entry.estado === 'vigente'))
-  await write(path, geral, { galeria: [row(gallery[1]), row(gallery[0])] })
+  const reviewerAccount = await write('users', geral, { nome: 'Geral para revisão da galeria', email: regionEmail('geral-galeria'), password, perfil: 'geral' }, true)
+  const reviewer = await login(regionEmail('geral-galeria'))
+  current = await json<Doc>(await api(path, geral))
+  const observed = await json<Doc>(await api(path, reviewer))
+  assert.equal(observed.revisaoGaleria, current.revisaoGaleria)
+  await edit({ galeria: [row(gallery[1]), row(gallery[0])] })
+  const stale = { galeria: [row(gallery[0], { situacao: 'revogada' })] }
+  await denied(await api(path, reviewer, 'PATCH', stale, observed.revisaoGaleria), [409])
+  await denied(await api(path, reviewer, 'PATCH', stale), [428])
+  await denied(await api(path, reviewer, 'PATCH', { responsabilidadeRegional: true }, observed.revisaoGaleria), [409])
+  assert.deepEqual((await json<Doc>(await api(path, reviewer))).galeria, current.galeria)
+  assert.deepEqual((current.galeria as Doc[]).map(item => item.id), [gallery[1].id, gallery[0].id])
   assert.deepEqual(await query(), original)
-  await write(path, geral, { galeria: [row(gallery[1])] })
-  await write(path, geral, { galeria: [row(gallery[0]), row(gallery[1])] })
+  await write(`users/${reviewerAccount.id}`, geral, { ativo: false })
+  await edit({ galeria: [row(gallery[1])] })
+  await edit({ galeria: [row(gallery[0]), row(gallery[1])] })
   const reinserted = (await query()).find(entry => entry.item === gallery[0].id)
   assert.equal(reinserted.id, original.find(entry => entry.item === gallery[0].id)?.id)
   assert.equal(reinserted.estado, 'invalidada')
   await denied(await api(path + '/validar-publicacao', geral, 'POST'), [400])
-  await write(path, geral, { galeria: [row(gallery[0], grant), row(gallery[1])] })
+  await edit({ galeria: [row(gallery[0], grant), row(gallery[1])] })
   await json(await api(path + '/validar-publicacao', geral, 'POST'))
   assert.notEqual((await query()).find(entry => entry.item === gallery[0].id)?.autorizacao, reinserted.autorizacao)
   assert.doesNotMatch(JSON.stringify(await query()), /referencia_privada/)

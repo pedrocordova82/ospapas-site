@@ -167,6 +167,7 @@ const upload: Endpoint['handler'] = async req => {
     const file = join(dir, 'entrada')
     const digest = await receiveBody(stream, file, doc.tamanho, req.signal)
     const mime = await detectMedia(file)
+    if (mime === 'image/heic') throw new APIError('HEIC/HEIF indisponível. Envie JPEG, PNG ou WebP estático.', 415)
     if (!mime?.startsWith(doc.tipo === 'imagem' ? 'image/' : 'video/')) {
       throw new APIError('Conteúdo incompatível com os formatos autorizados.', 415)
     }
@@ -194,6 +195,18 @@ const upload: Endpoint['handler'] = async req => {
   } finally {
     await rm(dir, { recursive: true, force: true })
   }
+}
+
+const processingStatus: Endpoint['handler'] = async req => {
+  const doc = await scopedMedia(req)
+  return Response.json({
+    fase: doc.fase,
+    bytesReservados: doc.tamanho,
+    bytesConfirmados: doc.digest ? doc.tamanho : doc.fase === 'recebendo' ? null : 0,
+    aprovadoEditorialmente: doc.publicado,
+    ...(doc.erro ? { erro: doc.erro,
+      ...(doc.erro === 'formato_hevc' ? { mensagem: 'HEVC indisponível. Envie um vídeo H.264.' } : {}) } : {}),
+  }, { headers: { 'Cache-Control': 'private, no-store' } })
 }
 
 const retry: Endpoint['handler'] = async req => {
@@ -647,6 +660,7 @@ export const mediaEndpoints: Endpoint[] = [
   { method: 'get', path: '/consumo', handler: mediaConsumption },
   { method: 'post', path: '/reserva', handler: reserve },
   { method: 'put', path: '/:uuid/envio', handler: upload },
+  { method: 'get', path: '/:uuid/processamento', handler: processingStatus },
   { method: 'post', path: '/:uuid/repetir', handler: retry },
   { method: 'post', path: '/:uuid/publicar', handler: publish },
   { method: 'post', path: '/:uuid/retirar-aprovacao', handler: withdrawApproval },

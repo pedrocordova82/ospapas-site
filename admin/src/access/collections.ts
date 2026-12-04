@@ -1,4 +1,4 @@
-import { agendaFields, charityFields, confirmCharityUses, eventFields, validateActivity, validatePublicationEndpoint } from '../domain/activities.ts'
+import { agendaFields, charityFields, confirmCharityUses, eventFields, validateActivity, validateGalleryInput, validatePublicationEndpoint } from '../domain/activities.ts'
 import { catalog } from '../domain/catalogs.ts'
 import { applicationEnvironment } from '../config.ts'
 import { experimentalBootstrap } from '../experimental.ts'
@@ -297,7 +297,7 @@ const eventos: CollectionConfig = {
     { name: 'videoMidia', type: 'relationship', relationTo: 'midias', label: 'Vídeo legado', maxDepth: 0 },
     ...eventFields,
   ]),
-  hooks: { beforeOperation: [validateContentInput], beforeChange: [ownership, validateActivity, validateAgendaLink, validateCover, validateVideo] },
+  hooks: { beforeOperation: [validateContentInput, validateGalleryInput], beforeChange: [ownership, validateActivity, validateAgendaLink, validateCover, validateVideo] },
 }
 const filantropia: CollectionConfig = {
   slug: 'filantropia',
@@ -305,7 +305,7 @@ const filantropia: CollectionConfig = {
   admin: { useAsTitle: 'titulo' },
   access: { create: geral, read: geral, update: geral, delete: denyDelete },
   fields: [{ name: 'titulo', type: 'text' }, regionalField(), activeField, ...charityFields],
-  hooks: { beforeOperation: [validateContentInput], beforeChange: [validateActivity], afterChange: [confirmCharityUses] },
+  hooks: { beforeOperation: [validateContentInput, validateGalleryInput], beforeChange: [validateActivity], afterChange: [confirmCharityUses] },
   endpoints: [validatePublicationEndpoint('filantropia')],
 }
 
