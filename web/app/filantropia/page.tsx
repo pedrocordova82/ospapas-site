@@ -95,6 +95,18 @@ const casaraoDosIdososBasePath = "/images/filantropia/casarao-dos-idosos";
 
 const philanthropyActions: PhilanthropyAction[] = [
   {
+    id: "centro-espirita-andre-luiz-2026",
+    eyebrow: "Brasília/DF",
+    title: "Centro Espírita André Luiz",
+    description:
+      "Em 5 de dezembro de 2026, a Regional Brasília do MC Os Papas realizou uma ação filantrópica em benefício do Centro Espírita André Luiz, com a doação de alimentos. A iniciativa reafirma o compromisso do motoclube com a solidariedade, a irmandade e o cuidado com quem mais precisa.",
+    impact: "Dezembro de 2026 • Doação de alimentos",
+    images: [],
+    videos: [],
+    videoPreviewLimit: 2,
+    videoGridVariant: "compact",
+  },
+  {
     id: "casarao-dos-idosos-irma-benigna",
     eyebrow: "Santa Maria do Pará/PA",
     title: "Casarão dos Idosos Irmã Benigna",
