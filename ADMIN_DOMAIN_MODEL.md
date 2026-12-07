@@ -232,6 +232,8 @@ Auditoria é a trilha de operações, com autoria, correlação, escopo e valore
 
 A 04C.05.05 permite editar a distribuição operacional mediante revisão e aprovação atômica. O consumo lógico contabiliza cada ativo uma vez, incluindo uma reserva ou escrita inconclusiva ainda sem original registrado. O consumo físico contabiliza cada identidade física registrada uma vez. Os totais físicos e a soma de bytes por versão respondem a perguntas diferentes e têm sobreposição. A alocação operacional e os inventários locais subsidiam a homologação futura de capacidade, retenção e custo. [Configurações, cotas e matriz institucional](admin/README.md#configurações-globais-e-cotas-na-etapa-04c0505)
 
+A serialização de cotas usa a trava `502011` após as guardas e os bloqueios de conta, unidade ou mídia pertinentes à operação. Reservas que atravessam o prazo, vínculos de originais e registros de escrita durável são reavaliados dentro da trava. A versão interna da linha de política protege contra snapshots desatualizados sem avançar a revisão pública de uma distribuição. A transferência de mídia fica fora da trava. Escritas inconclusivas permanecem contabilizadas até confirmação ou evidência suficiente de ausência de escrita ou de limpeza. O vínculo com o armazenamento depende da evidência do coordenador, e a contenção sob carga real segue para homologação. [Protocolo de cotas](admin/README.md#política-consultas-e-reservas)
+
 ## 4. Catálogos e decisões
 
 | Tema | Classificação | Contrato e encaminhamento |

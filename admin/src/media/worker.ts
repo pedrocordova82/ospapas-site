@@ -123,9 +123,13 @@ export async function workOnce(payload: Payload, beforeConfirm?: () => Promise<v
     for (const abandoned of await readdir(root)) {
       await rm(join(root, abandoned), { force: true, recursive: true })
     }
+    // Trave o lote antes de o primeiro gatilho adquirir a capacidade.
     await client.query(`
       UPDATE midias SET fase = 'falhou', erro = 'expirado'
-      WHERE fase IN ('reservada','recebendo') AND expira <= now()
+      WHERE id = ANY(ARRAY(
+        SELECT id FROM midias WHERE fase IN ('reservada','recebendo') AND expira <= now()
+        ORDER BY id FOR UPDATE SKIP LOCKED
+      ))
     `)
     // Sem autorização de coleta física, conservar objetos de tentativas interrompidas para reconciliação.
     await client.query(`

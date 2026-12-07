@@ -19,4 +19,5 @@ export const migrationNames = [
   '20261204_130224_integridade_galerias',
   '20261204_130225_revisao_galerias',
   '20261204_130226_configuracoes_cotas',
+  '20261204_130227_serializacao_cotas',
 ] as const

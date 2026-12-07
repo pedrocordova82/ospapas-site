@@ -399,7 +399,7 @@ const reusePhoto: Endpoint['handler'] = async req => {
   if (!version) throw new APIError('A fotografia exige versão confirmada.', 409)
   let result: number | null = null
   await processingChange(req, async client => {
-    await client.query('SELECT pg_advisory_xact_lock(502011), pg_advisory_xact_lock_shared(502052)')
+    await client.query('SELECT pg_advisory_xact_lock_shared(502052)')
     let objects: string[]
     try {
       objects = await Promise.all(Object.values(version.arquivos).map(proof => verifyMediaIdentity(client, proof)))

@@ -5,10 +5,14 @@ import { mkdtemp, rm } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { after, before, test } from 'node:test'
+import { setTimeout } from 'node:timers/promises'
 import { promisify } from 'node:util'
 import { getPayload, type Payload } from 'payload'
 import type { PostgresAdapter } from '@payloadcms/db-postgres'
 import { assertDisposableDatabase } from '../src/experimental.ts'
+import type { DatabaseClient } from '../src/security/database.ts'
+import { markUpload } from '../src/media/quotas.ts'
+import { physicalProof } from '../src/media/objects.ts'
 import { mediaPool } from '../src/media/model.ts'
 import { migrationNames } from '../src/migrations/manifest.ts'
 import { securityProof } from '../src/security/database-proof.ts'
@@ -693,4 +697,204 @@ test('migração de cotas a partir da 04C.05.04 preserva envios e recusa guarda 
     await query(run, 'ALTER TABLE public.midias ENABLE TRIGGER midias_guardar_cota')
   }
   await startup(runtime)
+})
+
+test('cotas serializam expiração, conversão e alterações de política', async t => {
+  const { runtime, migrator } = await fixture('serial_cotas')
+  await migrate(runtime, migrator)
+  const { adminConfig } = await import('../src/config.ts')
+  const { createConfig } = await import('../src/payload.config.ts')
+  const quotaPayload = await getPayload({
+    config: createConfig({ ...adminConfig(), database: runtime }), key: 'serial-cotas',
+  })
+  const pool = mediaPool(quotaPayload)
+  const run = await postgres(migrator, await mkdtemp(join(dir, 'serial-cotas-')))
+  await query(run, `
+    INSERT INTO users(id,email,perfil,ativo) VALUES (701,'concorrencia@example.invalid','geral',true);
+    INSERT INTO regionais(id,nome,slug,tipo,ativo,pagina_propria) VALUES (701,'Regional fictícia','cotas-concorrentes','regional',true,true);
+  `)
+  const a = await pool.connect()
+  const b = await pool.connect()
+  const { rows: [pidA] } = await a.query('SELECT pg_backend_pid() AS pid')
+  const { rows: [pidB] } = await b.query('SELECT pg_backend_pid() AS pid')
+  const quota = { global: 120, nacional: 20, unidades: [{ unidade: 701, bytes: 100 }] }
+  const lower = { ...quota, unidades: [{ unidade: 701, bytes: 50 }] }
+  const policy = async (client: typeof a, revision: string, proposal: typeof quota) => {
+    const { rows: [tx] } = await client.query('SELECT pg_current_xact_id()::text AS xid')
+    const { rows: [row] } = await client.query('SELECT public.poc_alterar_cotas($1,$2) AS result',
+      securityProof(['cota_politica', tx.xid, 701, 'dev', revision, proposal, false, randomUUID()]))
+    return row.result
+  }
+  const reserve = async (client: DatabaseClient, scope: number | null, bytes: number, seconds = 300) => {
+    const { rows: [row] } = await client.query<{ id: number; uuid: string; expira: string }>(`
+      INSERT INTO midias(uuid,arquivo,tipo,tamanho,operador,regional_id,fase,expira)
+        VALUES (gen_random_uuid(),'fixture.png','imagem',$1,701,$2,'reservada',clock_timestamp()+make_interval(secs=>$3))
+      RETURNING id,uuid,expira::text
+    `, [bytes, scope, seconds])
+    return row
+  }
+  const expired = async (deadline: string) => {
+    await pool.query('SELECT pg_sleep(greatest(0,extract(epoch FROM ($1::timestamptz-clock_timestamp()))))', [deadline])
+    assert.equal((await pool.query('SELECT $1::timestamptz<=clock_timestamp() AS expired', [deadline])).rows[0].expired, true)
+  }
+  const blockedBy = async (waiter: number, blocker: number) => {
+    const until = performance.now() + 5000
+    do {
+      const { rows: [row] } = await pool.query('SELECT $2::int=ANY(pg_blocking_pids($1)) AS blocked', [waiter, blocker])
+      if (row.blocked) return
+      await setTimeout(20)
+    } while (performance.now() < until)
+    assert.fail('A segunda transação não aguardou a primeira.')
+  }
+  const usage = async (reserved: number, used = 0, uncertain = 0) => {
+    const { rows: [row] } = await pool.query(`
+      WITH usos AS (
+        SELECT regional_id,sum(tamanho) AS bytes FROM midias_cota_exp WHERE reservada OR utilizada GROUP BY regional_id
+      )
+      SELECT p.revisao::text,
+        (SELECT coalesce(sum(bytes),0)<=p.global FROM usos) AS global_ok,
+        NOT EXISTS (SELECT FROM usos u LEFT JOIN midias_cotas_unidades c ON c.unidade=u.regional_id
+          WHERE u.bytes>CASE WHEN u.regional_id IS NULL THEN p.nacional ELSE coalesce(c.bytes,0) END) AS ambitos_ok,
+        (SELECT coalesce(sum(tamanho) FILTER (WHERE reservada),0)::int FROM midias_cota_exp WHERE regional_id=701) AS reservadas,
+        (SELECT coalesce(sum(tamanho) FILTER (WHERE utilizada),0)::int FROM midias_cota_exp WHERE regional_id=701) AS utilizadas,
+        (SELECT coalesce(sum(tamanho) FILTER (WHERE inconclusa),0)::int FROM midias_cota_exp WHERE regional_id=701) AS inconclusas,
+        (SELECT count(*)::int FROM midias_cota_exp WHERE reservada AND utilizada) AS duplicadas,
+        (SELECT bytes FROM midias_cotas_unidades WHERE unidade=701) AS cota
+      FROM midias_politica_cotas p
+    `)
+    assert.deepEqual(row, { revisao: '2', global_ok: true, ambitos_ok: true, reservadas: reserved,
+      utilizadas: used, inconclusas: uncertain, duplicadas: 0, cota: 100 })
+  }
+  const bind = async (client: typeof a, asset: Awaited<ReturnType<typeof reserve>>, bytes: number) => {
+    // Evidência sintética do coordenador para testar apenas o vínculo SQL. O Moto cobre o fluxo físico na suíte de mídia.
+    const key = 'privado/originais/' + asset.uuid
+    return client.query('SELECT public.poc_vincular_objeto_midia($1,$2) AS objeto',
+      await physicalProof(client, 'objeto_midia', asset.id, key, 'dev', 'moto-fixture', 'fixture-bucket', 'origem',
+        randomUUID(), 'a'.repeat(64), bytes, 'image/png', null, 'envio', 701, key + '/' + randomUUID()))
+  }
+  const transactions = [a, b]
+  try {
+    await Promise.all(transactions.map(client => client.query("SET statement_timeout='15s'")))
+    await a.query('BEGIN')
+    assert.equal((await policy(a, '1', quota)).revisao, '2')
+    await a.query('COMMIT')
+    await reserve(pool, null, 20)
+
+    await t.test('prorrogação vence o prazo original antes do commit e serializa redução e rollback', async () => {
+      for (const finish of ['COMMIT', 'ROLLBACK']) {
+        const asset = await reserve(pool, 701, 100, 3)
+        await a.query('BEGIN')
+        assert.equal((await a.query(`
+          UPDATE midias SET expira=clock_timestamp()+interval '5 minutes'
+          WHERE id=$1 AND expira>clock_timestamp()
+        `, [asset.id])).rowCount, 1)
+        await expired(asset.expira)
+        await b.query('BEGIN')
+        const reduction = policy(b, '2', lower)
+        const checked = finish === 'COMMIT'
+          ? assert.rejects(reduction, { code: 'P0409' })
+          : reduction.then(result => assert.equal(result.revisao, '3'))
+        void checked.catch(() => undefined)
+        await blockedBy(pidB.pid, pidA.pid)
+        await a.query(finish)
+        await checked
+        await b.query('ROLLBACK')
+        await usage(finish === 'COMMIT' ? 100 : 0)
+        await pool.query("UPDATE midias SET fase='falhou' WHERE id=$1", [asset.id])
+        await usage(0)
+      }
+    })
+
+    await t.test('vínculo protegido impede nova reserva e converte o original sem dupla cobrança', async () => {
+      const asset = await reserve(pool, 701, 100, 3)
+      const attempt = randomUUID()
+      await a.query('BEGIN')
+      await a.query("UPDATE midias SET fase='recebendo' WHERE id=$1", [asset.id])
+      assert.equal(await markUpload(a, 701, asset.id, attempt, 'iniciar'), true)
+      assert.ok((await bind(a, asset, 100)).rows[0].objeto)
+      await expired(asset.expira)
+      const refused = assert.rejects(reserve(b, 701, 100), { code: 'P0409' })
+      void refused.catch(() => undefined)
+      await blockedBy(pidB.pid, pidA.pid)
+      await a.query('COMMIT')
+      await refused
+      await usage(0, 100)
+      await assert.rejects(pool.query("UPDATE midias SET fase='pendente',digest=repeat('a',64) WHERE id=$1", [asset.id]),
+        { code: 'P0409' })
+      await a.query('BEGIN')
+      assert.equal(await markUpload(a, 701, asset.id, attempt, 'encerrar'), true)
+      await a.query('COMMIT')
+      await usage(0, 100)
+    })
+
+    await t.test('vínculo que aguarda a capacidade revalida o prazo e conserva a escrita inconclusiva', async () => {
+      // Um original regional já ocupa a cota. Usa-se a cota nacional depois de cancelar a sua reserva.
+      await pool.query("UPDATE midias SET fase='falhou' WHERE regional_id IS NULL AND fase='reservada'")
+      const asset = await reserve(pool, null, 20, 3)
+      const attempt = randomUUID()
+      await a.query('BEGIN')
+      await a.query("UPDATE midias SET fase='recebendo' WHERE id=$1", [asset.id])
+      assert.equal(await markUpload(a, 701, asset.id, attempt, 'iniciar'), true)
+      await a.query('COMMIT')
+      await b.query('BEGIN')
+      await b.query('SELECT pg_advisory_xact_lock(502011)')
+      await a.query('BEGIN')
+      const refused = assert.rejects(bind(a, asset, 20), { code: 'P0409' })
+      void refused.catch(() => undefined)
+      await blockedBy(pidA.pid, pidB.pid)
+      await expired(asset.expira)
+      await b.query('COMMIT')
+      await refused
+      await a.query('ROLLBACK')
+      await assert.rejects(pool.query("UPDATE midias SET digest=repeat('b',64) WHERE id=$1", [asset.id]), { code: 'P0409' })
+      await pool.query("UPDATE midias SET fase='falhou' WHERE id=$1", [asset.id])
+      assert.deepEqual((await pool.query('SELECT reservada,utilizada,inconclusa FROM midias_cota_exp WHERE id=$1',
+        [asset.id])).rows, [{ reservada: true, utilizada: false, inconclusa: true }])
+      await assert.rejects(reserve(pool, null, 1), { code: 'P0409' })
+      await usage(0, 100)
+      await a.query('BEGIN')
+      assert.equal(await markUpload(a, 701, asset.id, randomUUID(), 'encerrar'), false)
+      assert.equal(await markUpload(a, 701, asset.id, attempt, 'encerrar'), true)
+      await a.query('COMMIT')
+      await usage(0, 100)
+    })
+
+    await t.test('snapshots fixos são recusados após criação e baixa do compromisso durável', async () => {
+      for (const isolation of ['REPEATABLE READ', 'SERIALIZABLE']) {
+        const asset = await reserve(pool, null, 20, 3)
+        await pool.query("UPDATE midias SET fase='recebendo' WHERE id=$1", [asset.id])
+        const attempt = randomUUID()
+        const snapshot = async () => {
+          await b.query('BEGIN ISOLATION LEVEL ' + isolation)
+          await b.query('SELECT count(*) FROM midias_envios_cota')
+        }
+        await snapshot()
+        assert.equal(await markUpload(b, 701, asset.id, attempt, 'iniciar'), false)
+        assert.equal(await policy(b, '2', lower), null)
+        await a.query('BEGIN')
+        assert.equal(await markUpload(a, 701, asset.id, attempt, 'iniciar'), true)
+        await a.query('COMMIT')
+        await expired(asset.expira)
+        await assert.rejects(reserve(b, null, 20), { code: '40001' })
+        await b.query('ROLLBACK')
+        await assert.rejects(reserve(pool, null, 20), { code: 'P0409' })
+        await usage(0, 100)
+        await snapshot()
+        await a.query('BEGIN')
+        assert.equal(await markUpload(a, 701, asset.id, attempt, 'encerrar'), true)
+        await a.query('COMMIT')
+        await assert.rejects(reserve(b, null, 20), { code: '40001' })
+        await b.query('ROLLBACK')
+        const reused = await reserve(pool, null, 20)
+        await usage(0, 100)
+        await pool.query("UPDATE midias SET fase='falhou' WHERE id=$1", [reused.id])
+        await usage(0, 100)
+      }
+    })
+  } finally {
+    await Promise.all(transactions.map(client => client.query('ROLLBACK')))
+    for (const client of transactions) client.release()
+    await quotaPayload.destroy()
+    await pool.end()
+  }
 })
