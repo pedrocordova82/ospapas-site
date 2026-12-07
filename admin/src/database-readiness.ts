@@ -28,7 +28,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           'eventos', 'diretoria', 'patentes', 'categorias_atividades', 'tipos_filantropia',
           'filantropia', 'filantropia_tipos_acao', 'filantropia_galeria', 'eventos_galeria', 'regionais_representantes', 'midias', 'midias_versoes', 'midias_vigentes', 'midias_utilizacoes', 'midias_autorizacoes', 'midias_revogacoes',
           'midias_revogacoes_evidencias', 'midias_retomadas', 'midias_objetos', 'midias_objetos_vinculos',
-          'midias_objetos_incidentes', 'midias_objetos_legados', 'midias_arquivamentos', 'midias_reaproveitamentos', 'midias_cota_exp', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
+          'midias_objetos_incidentes', 'midias_objetos_legados', 'midias_arquivamentos', 'midias_reaproveitamentos',
+          'midias_politica_cotas', 'midias_cotas_unidades', 'midias_envios_cota', 'midias_cota_exp', 'midias_uso_atual', 'midias_vinculos_uso', 'publicacoes', 'payload_kv', 'payload_locked_documents',
           'payload_locked_documents_rels', 'payload_preferences', 'payload_preferences_rels', 'poc_audit',
           'poc_recovery_guard', 'poc_security_intents', 'poc_security_effects']) AS name
         WHERE to_regclass('public.' || name) IS NULL
@@ -78,6 +79,11 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('midias_reaproveitamentos', 'versao_regional', 'uuid', true),
           ('midias_reaproveitamentos', 'versao_nacional', 'uuid', true),
           ('midias_arquivamentos', 'arquivada', 'boolean', true),
+          ('midias_politica_cotas','id','integer',true), ('midias_politica_cotas','revisao','bigint',true),
+          ('midias_politica_cotas','global','integer',true), ('midias_politica_cotas','nacional','integer',false),
+          ('midias_cotas_unidades','unidade','integer',true), ('midias_cotas_unidades','bytes','integer',true),
+          ('midias_envios_cota','midia_id','integer',true), ('midias_envios_cota','tentativa','uuid',true),
+          ('midias_envios_cota','registrada_em','timestamp with time zone',true),
           ('midias', 'operador_processamento', 'integer', false),
           ('users', 'nome', 'character varying', false), ('users', 'criado_por_id', 'integer', false),
           ('users', 'ultimo_acesso_em', 'timestamp with time zone', false), ('users', 'unidade_elegivel', 'boolean', true),
@@ -121,6 +127,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('regionais', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,tipo,ordem,capa_midia_id,nome,slug,cidade,estado,pagina_propria,referencia_historica'),
           ('membros', 'poc_audit', 'poc_audit_mutation', 21, 'ativo,regional_id,patente_id,cargo,foto_midia_id,ordem,titulo,alt_no_uso'),
           ('midias', 'poc_geracao', 'poc_geracao_midia', 19, NULL),
+          ('midias', 'midias_guardar_cota', 'poc_guardar_cota_midia', 23, NULL),
+          ('midias_objetos_vinculos', 'midias_cota_vinculo', 'poc_guardar_cota_vinculo', 7, NULL),
           ('midias_versoes', 'midias_versao_objetos', 'poc_validar_objetos_da_versao', 7, NULL),
           ('midias_objetos', 'midias_objeto_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
           ('midias_objetos_vinculos', 'midias_objeto_vinculo_imutavel', 'poc_versao_midia_imutavel', 58, NULL),
@@ -187,6 +195,10 @@ export async function assertDatabaseReady(client: DatabaseClient) {
               AND expected.table_name NOT IN ('_agenda_v','eventos_galeria','filantropia_galeria') THEN (
               SELECT string_agg(a.attnum::text, ' ' ORDER BY position)
               FROM unnest(string_to_array(expected.args, ',')) WITH ORDINALITY AS fields(field, position)
+              JOIN pg_attribute a ON a.attrelid=tgrelid AND a.attname=fields.field
+            ) WHEN expected.trigger_name='midias_guardar_cota' THEN (
+              SELECT string_agg(a.attnum::text, ' ' ORDER BY position)
+              FROM unnest(ARRAY['uuid','regional_id','tamanho','operador','digest','origem','fase','expira']) WITH ORDINALITY AS fields(field, position)
               JOIN pg_attribute a ON a.attrelid=tgrelid AND a.attname=fields.field
             ) ELSE '' END
         )
@@ -297,7 +309,14 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_incidente_objeto_midia(text,text)', '0e5681e470d1440d46fc743201d4a24feb72936cf32047e44e24650064114c05'),
           ('poc_origem_midia_impedida(uuid)', 'a37fd7ff4c909e8112c8a657da13c37950ad8c80613be7e6386472b7ddbdaea5'),
           ('poc_proteger_atribuicao_midia()', '352a4a4dbeaac429e6b810168ebf65ac9bb43d4bdff3a88c18b2f4cf9bf7d0ad'),
-          ('poc_reaproveitar_midia(text,text)', '26f97036ed1803f98574af0199617927a8473cbce66d4d78a6ab1e32b5418d01'),
+          ('poc_reaproveitar_midia(text,text)', '2402e2fa465bd3c2e80ae9aff53d6b2e181bc55f948356920fe5503d508b1462'),
+          ('poc_serializar_cota_midia()', '12f61c693558ac6a0d1cd82e6608169c0c40307d558a32a3f7ad5b0fd1877251'),
+          ('poc_cobrar_cota_midia(integer,numeric)', '0927d20e7c7c560d764d3fdf40172e5d554978d551d2955698fea8616b13723b'),
+          ('poc_guardar_cota_midia()', 'c8c04fb6ebdd86b50b4e58c2849ade6054baa0ec98091844c388e40633b893f1'),
+          ('poc_guardar_cota_vinculo()', '572ffcb323b26a0763a1ee0705b449ef9273ccb9ed3f4ef2a2ac572179697c17'),
+          ('poc_politica_cotas_json()', '66520d7c0f3a53cddecd32cc25a39465546521cd9955f0962e080a91eb81fa1f'),
+          ('poc_alterar_cotas(text,text)', '842b9666c4d12d1fb62fc79999bf979809567b444e9a62b449d36e77ec4377be'),
+          ('poc_estado_envio_cota(text,text)', '1cf65237ab7daaed6967c323e90d28000c9aade225d29abaf4af73524b00fee5'),
           ('poc_vincular_objeto_midia(text,text)', '1889a2467a74999961e8f406803db83f383d6fb3640bbe4d30c71d61ca12f6db'),
           ('poc_exportar_autorizacoes_midia(text,text)', '8dc4763fb5fa0e75af735a645cb0a3c5427a09329769a5fbcb05349f033f907a'),
           ('poc_retomar_revogacao_midia(text,text)', 'de51790656d7cffdcff9279dddf00842b213d37c3f5ca78dfc49abd7ea5ed69e'),
@@ -318,6 +337,25 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           WHERE p.oid = to_regprocedure('public.' || expected.signature)
             AND encode(sha256(convert_to(p.prosrc, 'UTF8')), 'hex') = expected.digest
         )
+      ) AND NOT EXISTS (
+        SELECT FROM (VALUES
+          ('midias_politica_cotas','midias_politica_cotas_id_check','CHECK ((id = 1))'),
+          ('midias_politica_cotas','midias_politica_cotas_global_check','CHECK (((global >= 0) AND (global <= 536870912)))'),
+          ('midias_politica_cotas','midias_politica_cotas_check','CHECK ((((nacional >= 0) AND (nacional <= 268435456)) AND (nacional <= global)))'),
+          ('midias_politica_cotas','midias_politica_cotas_revisao_check','CHECK ((revisao > 0))'),
+          ('midias_cotas_unidades','midias_cotas_unidades_bytes_check','CHECK (((bytes >= 0) AND (bytes <= 268435456)))'),
+          ('midias_cotas_unidades','midias_cotas_unidades_unidade_fkey','FOREIGN KEY (unidade) REFERENCES regionais(id)'),
+          ('midias_envios_cota','midias_envios_cota_midia_id_fkey','FOREIGN KEY (midia_id) REFERENCES midias(id)'),
+          ('midias_envios_cota','midias_envios_cota_tentativa_key','UNIQUE (tentativa)')
+        ) AS expected(relacao,nome,definicao)
+        WHERE NOT EXISTS (SELECT FROM pg_constraint c WHERE c.conrelid=to_regclass('public.' || expected.relacao)
+          AND c.conname=expected.nome AND c.convalidated AND pg_get_constraintdef(c.oid)=expected.definicao)
+      ) AND EXISTS (
+        SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.poc_politica_cotas_json()')
+          AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
+          AND has_function_privilege(session_user,p.oid,'EXECUTE')
+          AND NOT EXISTS (SELECT FROM aclexplode(coalesce(p.proacl,acldefault('f',p.proowner))) a
+            WHERE a.grantee<>p.proowner AND (a.grantee<>'ospapas_runtime'::regrole OR a.is_grantable))
       ) AND EXISTS (
         SELECT FROM pg_proc p WHERE p.oid=to_regprocedure('public.poc_avancar_revisao_galeria()')
           AND NOT p.prosecdef AND p.proconfig=ARRAY['search_path=pg_catalog, pg_temp']
@@ -332,7 +370,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         SELECT FROM (VALUES
           ('midias_uso_atual','24bd6f56def94c024f2d6face550f54531018a50d1071894ac3cdecaa32f1241'),
           ('midias_vinculos_uso','2b65df0d4d7b51a1a8c24dd4ce40c9121a3d157679ba750b75ad8179265d399c'),
-          ('midias_cota_exp','3c65f63b4b9bc43f8811a06493e7c0b50eb56dffe23e098a70b18ee0d5e6d6bc')
+          ('midias_cota_exp','c3bea26590a5d5f3f7abb594a9f476f1ccc35a348eca184660b3468b83ae8725')
         ) expected(name,digest)
         WHERE NOT EXISTS (SELECT FROM pg_class c WHERE c.oid=to_regclass('public.' || expected.name)
           AND c.relkind='v' AND c.reloptions @> ARRAY['security_invoker=true']
@@ -367,6 +405,8 @@ export async function assertDatabaseReady(client: DatabaseClient) {
           ('poc_origem_midia_impedida(uuid)',false),
           ('poc_proteger_atribuicao_midia()',false),
           ('poc_reaproveitar_midia(text,text)',true),
+          ('poc_serializar_cota_midia()',false),('poc_cobrar_cota_midia(integer,numeric)',false),('poc_guardar_cota_midia()',false),('poc_guardar_cota_vinculo()',false),
+          ('poc_alterar_cotas(text,text)',true),('poc_estado_envio_cota(text,text)',true),
           ('poc_vincular_objeto_midia(text,text)',true),
           ('poc_estado_uso_midia(uuid,text)',true),('poc_autorizar_uso_midia(text,text)',true),
           ('poc_registrar_revogacao_midia(text,text)',true),('poc_revogacao_para_diario(text,text)',true),
@@ -448,7 +488,7 @@ export async function assertDatabaseReady(client: DatabaseClient) {
         OR EXISTS (SELECT FROM unnest(ARRAY['midias_utilizacoes','midias_autorizacoes',
           'midias_revogacoes','midias_revogacoes_evidencias','midias_retomadas',
           'midias_objetos','midias_objetos_vinculos','midias_objetos_incidentes','midias_objetos_legados',
-          'midias_arquivamentos','midias_reaproveitamentos']) AS name
+          'midias_arquivamentos','midias_reaproveitamentos','midias_politica_cotas','midias_cotas_unidades','midias_envios_cota']) AS name
           WHERE has_table_privilege(r.oid,'public.' || name,'INSERT, UPDATE, DELETE, TRUNCATE, TRIGGER')
             OR has_any_column_privilege(r.oid,'public.' || name,'INSERT, UPDATE'))
         OR has_column_privilege(r.oid, 'public.midias', 'versao_atual', 'INSERT, UPDATE')

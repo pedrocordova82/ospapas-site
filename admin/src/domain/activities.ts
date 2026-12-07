@@ -28,7 +28,7 @@ const confirmationFields: Field[] = [
   { name: 'verificadoEm', type: 'date', access: protectedField },
 ]
 
-const galleryLimit = 100
+export const galleryLimit = 100
 const galleryRevision = (domain: string, id: number, revision: unknown) => `${domain}:${id}:${revision}`
 const galleryRevisionField: Field = {
   name: 'revisaoGaleria', type: 'text', admin: { readOnly: true },

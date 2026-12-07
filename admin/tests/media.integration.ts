@@ -21,6 +21,7 @@ import { closeStorage, fetchObject, storage, storeFile } from '../src/media/stor
 import { confirmVersion, workerAudit, type MediaFiles } from '../src/media/versions.ts'
 import { securityProof } from '../src/security/database-proof.ts'
 import { workOnce } from '../src/media/worker.ts'
+import { markUpload } from '../src/media/quotas.ts'
 import { DeleteObjectCommand, HeadObjectCommand, PutBucketVersioningCommand, type PutObjectCommandInput } from '@aws-sdk/client-s3'
 
 type Doc = { id: number; [field: string]: unknown }
@@ -958,7 +959,9 @@ test('identidade física deduplica envios simultâneos no mesmo âmbito e manté
   assert.equal(uploaded.fisico.bytes - before.fisico.bytes, 2 * pixels.length)
   assert.equal(uploaded.logico.find(scope => scope.regional === dfUnit.id)!.utilizados -
     (before.logico.find(scope => scope.regional === dfUnit.id)?.utilizados ?? 0), pixels.length * 2)
-  await status(await api('midias/consumo', rj), [403])
+  const restricted = await json<{ regime: string; logico: { regional: number }[] }>(await api('midias/consumo', rj))
+  assert.deepEqual(Object.keys(restricted).sort(), ['logico','regime'])
+  assert.deepEqual(restricted.logico.map(scope => scope.regional), [rjUnit.id])
   for (const asset of [a,b,c]) {
     await workOnce(payload)
     assert.equal((await persisted(asset)).fase, 'pronta')
@@ -1084,4 +1087,154 @@ test('incidente tardio impede confirmação, conserva a versão anterior e ating
   assert.equal((await client.send(new HeadObjectCommand({ Bucket: bucket, Key: shared.chave }))).VersionId, shared.versao_fisica)
   await status(await download(sibling, df2), [404])
   await status(await download(sibling, df2, 'miniatura'), [200])
+})
+
+type QuotaPolicy = { revisao: string; regime: string; global: number; nacional: number | null; unidades: { unidade: number; bytes: number }[] }
+type QuotaUsage = { regional: number | null; ativa: boolean; utilizados: number; reservados: number; comprometidos: number;
+  disponivel: number; cota: number; percentual: number | null; inconclusos: number; medicao: string; estado: string }
+
+test('cotas distribuem capacidade atomicamente, isolam consultas e preservam compromissos de envio', async () => {
+  const quotas = 'configuracoes/cotas'
+  const readSettings = async () => json<{ cotas: QuotaPolicy; catalogos: string[]; tecnicos: object }>(await api('configuracoes', geral))
+  const first = await readSettings()
+  assert.deepEqual(first.cotas, { revisao: '1', regime: 'compartilhado', global: 512 * MiB, nacional: null, unidades: [], naoDistribuida: null })
+  assert.deepEqual(first.catalogos, ['patentes','categoriasAtividades','tiposFilantropia'])
+  assert.doesNotMatch(JSON.stringify(first), /segredo|postgresql|amazonaws|coordination|credencial/i)
+  const catalogs = await Promise.all(first.catalogos.map(async collection => json<{ totalDocs: number }>(await api(collection, geral))))
+  assert.deepEqual(catalogs.map(c => c.totalDocs), [5,9,12])
+  await status(await api('configuracoes', rj), [403])
+  await status(await api(quotas, rj, 'PUT', {}), [403])
+  await status(await api(quotas, geral, 'PUT', {}), [428])
+  const match = (revisao: string) => ({ 'If-Match': JSON.stringify(revisao) })
+  const pool = mediaPool(payload)
+  for (const command of ['UPDATE midias_politica_cotas SET global=0','DELETE FROM midias_envios_cota','DELETE FROM midias_cotas_unidades']) {
+    await assert.rejects(pool.query(command), { code: '42501' })
+  }
+  await assert.rejects(pool.query("SELECT public.poc_estado_envio_cota('[]','invalida')"), { code: '42501' })
+
+  const region = await write('regionais', geral, { nome: 'Unidade de cota', tipo: 'regional', slug: `cota-${suffix}` })
+  const noQuota = await write('regionais', geral, { nome: 'Unidade sem alocação', tipo: 'regional', slug: `sem-cota-${suffix}` })
+  const zeroQuota = await write('regionais', geral, { nome: 'Unidade com cota zero', tipo: 'regional', slug: `cota-zero-${suffix}` })
+  const email = `cotas-${suffix}@example.invalid`
+  const account = await write('users', geral, { nome: 'Regional de teste', email, password, perfil: 'regional', regional: region.id })
+  const regional = await login(email)
+  const usage = async (who: Session) => json<{ regime: string; logico: QuotaUsage[] }>(await api('midias/consumo', who))
+  const sourcePhoto = await ready(df2, 'cota-diretoria.png', await sharp({
+    create: { width: 57, height: 33, channels: 3, background: 'purple' },
+  }).png().toBuffer())
+  const member = await write('membros', df, { titulo: 'Membro para cota', patente: 2, ordem: 0, fotoMidia: sourcePhoto.id })
+  const before = await usage(geral)
+  const global = 512 * MiB
+  const firstCommitment = before.logico.find(row => row.regional === null)!.comprometidos
+  const distribution = {
+    global, nacional: firstCommitment + 1000,
+    unidades: before.logico.filter(row => row.regional !== null && row.regional !== noQuota.id)
+      .map(row => ({ unidade: row.regional!, bytes: row.regional === zeroQuota.id ? 0 : row.comprometidos + 1000 })),
+  }
+  const revise = (revision: string, data: object) => api(quotas, geral, 'PUT', data, match(revision))
+  for (const change of [
+    { ...distribution, global: 1 },
+    { ...distribution, nacional: 256 * MiB + 1 },
+    { ...distribution, unidades: [{ unidade: region.id, bytes: 10 }, { unidade: region.id, bytes: 10 }] },
+    { ...distribution, unidades: [{ unidade: 2147483647, bytes: 10 }] },
+  ]) await status(await revise(first.cotas.revisao, change), [400,409])
+  await status(await revise(first.cotas.revisao, { ...distribution, nacional: -1 }), [400])
+  await status(await revise(first.cotas.revisao, { ...distribution, tetoGlobal: global }), [400])
+  const validated = await json<{ valida: boolean; revisao: string }>(
+    await api(quotas + '/validar', geral, 'POST', distribution, match(first.cotas.revisao)))
+  assert.deepEqual(validated, { valida: true, revisao: '1' })
+  assert.equal((await readSettings()).cotas.regime, 'compartilhado')
+  let policy = await json<QuotaPolicy>(await revise('1', distribution))
+  assert.equal(policy.regime, 'distribuido')
+  await status(await revise('1', distribution), [409])
+  const absent = (await usage(geral)).logico.find(row => row.regional === noQuota.id)!
+  assert.equal(absent.cota, 0)
+  assert.equal(absent.percentual, null)
+  assert.equal(absent.disponivel, 0)
+  const zero = (await usage(geral)).logico.find(row => row.regional === zeroQuota.id)!
+  assert.equal(zero.cota, 0)
+  assert.equal(zero.percentual, null)
+  await status(await api('midias/reserva', geral, 'POST', { tipo: 'imagem', arquivo: 'sem-cota.png', tamanho: 1, regional: noQuota.id }), [409])
+
+  const reserveRequest = (tamanho: number) => api('midias/reserva', regional, 'POST', { tipo: 'imagem', tamanho, arquivo: 'cota.png' })
+  const contenders = await Promise.all([reserveRequest(600), reserveRequest(600)])
+  assert.deepEqual(contenders.map(response => response.status).sort(), [201,409])
+  const firstReservation = await json<Stored>(contenders.find(response => response.ok)!, 201)
+  await status(await api(`midias/${firstReservation.uuid}/cancelar-reserva`, regional, 'POST'), [200])
+  const lower = { ...distribution, unidades: distribution.unidades.map(row => row.unidade === region.id ? { ...row, bytes: 500 } : row) }
+  const [pending, budget] = await Promise.all([reserveRequest(600), revise(policy.revisao, lower)])
+  assert.ok((pending.status === 201 && budget.status === 409) || (pending.status === 409 && budget.status === 200))
+  if (pending.ok) {
+    const reserved = await json<Stored>(pending, 201)
+    await status(await api(`midias/${reserved.uuid}/cancelar-reserva`, regional, 'POST'), [200])
+  } else {
+    policy = await json<QuotaPolicy>(budget)
+    policy = await json<QuotaPolicy>(await revise(policy.revisao, distribution))
+  }
+
+  const accepted = await reserve(regional, 'confirmado.png', png.length)
+  const lowered = { ...distribution, unidades: distribution.unidades.map(row => row.unidade === region.id ? { ...row, bytes: png.length - 1 } : row) }
+  const [sent, refused] = await Promise.all([
+    api(`midias/${accepted.uuid}/envio`, regional, 'PUT', png), revise(policy.revisao, lowered),
+  ])
+  await status(sent, [202])
+  await status(refused, [409])
+  const second = await reserve(regional, 'recebido.png', png.length)
+  await upload(regional, second, png)
+  const firstObject = await mediaIdentity(pool, originalKey(accepted.uuid))
+  assert.equal(firstObject.id, (await mediaIdentity(pool, originalKey(second.uuid))).id)
+  assert.equal((await usage(regional)).logico[0].utilizados, 2 * png.length)
+
+  const unresolved = await reserve(regional, 'inconcluso.png', 150)
+  const connection = await pool.connect()
+  try {
+    await connection.query('BEGIN')
+    await connection.query("UPDATE midias SET fase='recebendo' WHERE id=$1", [unresolved.id])
+    assert.equal(await markUpload(connection, account.id, unresolved.id, randomUUID(), 'iniciar'), true)
+    await connection.query('COMMIT')
+  } finally {
+    await connection.query('ROLLBACK')
+    connection.release()
+  }
+  await pool.query("UPDATE midias SET expira=clock_timestamp()-interval '1 second' WHERE id=$1", [unresolved.id])
+  await assert.rejects(pool.query("UPDATE midias SET fase='pendente',digest=repeat('0',64) WHERE id=$1", [unresolved.id]), { code: 'P0409' })
+  await pool.query("UPDATE midias SET fase='falhou' WHERE id=$1", [unresolved.id])
+  const held = (await usage(regional)).logico[0]
+  assert.equal(held.comprometidos, 2 * png.length + 150)
+  assert.equal(held.inconclusos, 150)
+  assert.equal(held.medicao, 'incompleta')
+  await status(await reserveRequest(held.disponivel + 1), [409])
+  await assert.rejects(pool.query(`
+    INSERT INTO midias (uuid,arquivo,tipo,tamanho,regional_id,operador,fase,expira)
+    VALUES ($1,'teste.png','imagem',$2,$3,$4,'reservada',now()+interval '1 minute')
+  `, [randomUUID(), held.disponivel + 1, region.id, account.id]), { code: 'P0409' })
+  const beforeReuse = (await usage(geral)).logico.find(item => item.regional === null)!.comprometidos
+  const shrinkNational = { ...distribution, nacional: beforeReuse }
+  const [copied, reduced] = await Promise.all([
+    api(`midias/${sourcePhoto.uuid}/reaproveitar-diretoria`, geral, 'POST', { membro: member.id }),
+    revise(policy.revisao, shrinkNational),
+  ])
+  assert.ok((copied.status === 201 && reduced.status === 409) || (copied.status === 409 && reduced.status === 200))
+  if (copied.ok) {
+    const { id } = await json<{ id: number }>(copied, 201)
+    const { rows: [national] } = await pool.query('SELECT uuid FROM midias WHERE id=$1', [id])
+    assert.equal((await mediaIdentity(pool, originalKey(national.uuid))).id, (await mediaIdentity(pool, originalKey(sourcePhoto.uuid))).id)
+    assert.ok((await usage(geral)).logico.find(item => item.regional === null)!.comprometidos > beforeReuse)
+  }
+  await write(`regionais/${region.id}`, geral, { ativo: false }, true)
+  await status(await api('midias/consumo', regional), [401,403])
+  const inactive = (await usage(geral)).logico.find(row => row.regional === region.id)!
+  assert.equal(inactive.ativa, false)
+  assert.equal(inactive.comprometidos, held.comprometidos)
+  const { rows: audits } = await pool.query(`
+    SELECT anterior,novo,operador,correlacao FROM poc_audit WHERE entidade='configuracoes' AND operacao='alterar_cotas' ORDER BY instante
+  `)
+  assert.equal(audits[0].anterior.regime, 'compartilhado')
+  assert.equal(audits[0].novo.regime, 'distribuido')
+  assert.equal(audits[0].novo.perfil, 'geral')
+  assert.ok(audits[0].operador && audits[0].correlacao)
+  const otherSession = await login(process.env.POC_ADMIN_EMAIL!, process.env.POC_ADMIN_PASSWORD!)
+  await status(await api('users/logout', otherSession, 'POST'), [200])
+  await status(await api('configuracoes', otherSession), [401,403])
+  await status(await api(quotas, otherSession, 'PUT', distribution, match(policy.revisao)), [401,403])
 })

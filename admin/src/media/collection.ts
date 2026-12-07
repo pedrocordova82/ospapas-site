@@ -1,7 +1,6 @@
 import type { CollectionBeforeChangeHook, CollectionConfig, Field } from 'payload'
-import { actor, deny, limitToRegion, rejectNested, relationID } from '../access/policies.ts'
+import { deny, limitToRegion, rejectNested, relationID } from '../access/policies.ts'
 import { mediaEndpoints } from './endpoints.ts'
-import { reservation } from './model.ts'
 
 const texts = ['mime', 'alt', 'digest', 'origem', 'otimizado', 'miniatura', 'poster', 'erro'] as const
 const numbers = ['largura', 'altura', 'duracao', 'posterior', 'segundo'] as const
@@ -11,7 +10,7 @@ export const midias: CollectionConfig = {
   labels: { singular: 'Mídia experimental', plural: 'Mídias experimentais' },
   admin: { useAsTitle: 'arquivo' },
   access: {
-    create: ({ req }) => Boolean(actor(req)) && req.context.mediaReservation === reservation,
+    create: () => false,
     read: limitToRegion(),
     update: () => false,
     delete: () => false,
