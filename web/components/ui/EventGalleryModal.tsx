@@ -1,11 +1,12 @@
 "use client";
 
 import Image from "next/image";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useId, useRef, useState } from "react";
 
 export type EventGalleryVideo = {
   src: string;
   poster?: string;
+  posterAlt?: string;
   label: string;
   type?: string;
 };
@@ -15,11 +16,13 @@ export type EventGalleryItem = {
   title: string;
   date: string;
   location?: string;
+  description?: string;
   coverImage: string;
   coverImageAlt?: string;
   images: string[];
   imageAlts?: string[];
   videos?: EventGalleryVideo[];
+  videosAfterImageCount?: number;
 };
 
 type EventGalleryModalProps = {
@@ -31,16 +34,20 @@ export default function EventGalleryModal({ event, onClose }: EventGalleryModalP
   const [index, setIndex] = useState(0);
   const closeButtonRef = useRef<HTMLButtonElement>(null);
   const touchStartX = useRef(0);
+  const posterDescriptionId = useId();
+  const photoItems = event.images.map((src, imageIndex) => ({
+    kind: "image" as const,
+    src,
+    alt: event.imageAlts?.[imageIndex] ?? `${event.title} - imagem ${imageIndex + 1}`,
+  }));
+  const videosAfterImageCount = event.videosAfterImageCount ?? photoItems.length;
   const mediaItems = [
-    ...event.images.map((src, imageIndex) => ({
-      kind: "image" as const,
-      src,
-      alt: event.imageAlts?.[imageIndex] ?? `${event.title} - imagem ${imageIndex + 1}`,
-    })),
+    ...photoItems.slice(0, videosAfterImageCount),
     ...(event.videos ?? []).map((video) => ({
       kind: "video" as const,
       ...video,
     })),
+    ...photoItems.slice(videosAfterImageCount),
   ];
   const currentMedia = mediaItems[index];
 
@@ -145,19 +152,25 @@ export default function EventGalleryModal({ event, onClose }: EventGalleryModalP
             sizes="(max-width: 639px) calc(100vw - 2rem), calc(100vw - 8rem)"
           />
         ) : (
-          <video
-            key={currentMedia.src}
-            controls
-            controlsList="nodownload"
-            playsInline
-            preload="metadata"
-            poster={currentMedia.poster}
-            aria-label={currentMedia.label}
-            className="max-h-full max-w-full rounded-lg border border-white/10 bg-black object-contain shadow-2xl shadow-black/60"
-          >
-            <source src={currentMedia.src} type={currentMedia.type ?? "video/mp4"} />
-            Seu navegador não oferece suporte à reprodução deste vídeo.
-          </video>
+          <>
+            {currentMedia.posterAlt ? (
+              <span className="sr-only" id={posterDescriptionId}>{currentMedia.posterAlt}</span>
+            ) : null}
+            <video
+              key={currentMedia.src}
+              controls
+              controlsList="nodownload"
+              playsInline
+              preload="metadata"
+              poster={currentMedia.poster}
+              aria-label={currentMedia.label}
+              aria-describedby={currentMedia.posterAlt ? posterDescriptionId : undefined}
+              className="max-h-full max-w-full rounded-lg border border-white/10 bg-black object-contain shadow-2xl shadow-black/60"
+            >
+              <source src={currentMedia.src} type={currentMedia.type ?? "video/mp4"} />
+              Seu navegador não oferece suporte à reprodução deste vídeo.
+            </video>
+          </>
         )}
       </div>
 
