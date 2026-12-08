@@ -1,6 +1,6 @@
 export const katia = {
   name: "Kátia",
-  role: "Diretora - Cardeal",
+  role: "Diretora Regional - Cardeal",
   image: "/images/brasilia/members/katia-cardeal.png",
 };
 
@@ -18,7 +18,7 @@ export const brasiliaMembers = [
   },
   {
     name: "Jotacê",
-    role: "Cardeal",
+    role: "Tesoureiro - Cardeal",
     image: "/images/brasilia/members/jotace-cardeal.png",
   },
   {
@@ -43,7 +43,7 @@ export const brasiliaMembers = [
   },
   {
     name: "Panthro",
-    role: "Bispo",
+    role: "Secretário - Bispo",
     image: "/images/brasilia/members/panthro-padre.png",
   },
   {
