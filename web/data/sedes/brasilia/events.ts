@@ -2,6 +2,31 @@ import type { EventGalleryItem } from "@/components/ui/EventGalleryModal";
 
 const sedeAberta110426BasePath = "/images/brasilia/events/sede-aberta-11-04-26";
 const visitaMcbda210326BasePath = "/images/brasilia/events/visita-mcbda-11-03-26";
+const posseDiretoriaBasePath = "/images/brasilia/events/posse-diretoria-05-12-2026";
+
+const posseDiretoriaImages = [
+  `${posseDiretoriaBasePath}/imagem-01.webp`,
+  `${posseDiretoriaBasePath}/imagem-02.webp`,
+  `${posseDiretoriaBasePath}/imagem-03.webp`,
+  `${posseDiretoriaBasePath}/imagem-04.webp`,
+  `${posseDiretoriaBasePath}/imagem-05.webp`,
+  `${posseDiretoriaBasePath}/imagem-06.webp`,
+  `${posseDiretoriaBasePath}/imagem-07.webp`,
+  `${posseDiretoriaBasePath}/imagem-08.webp`,
+  `${posseDiretoriaBasePath}/imagem-09.webp`,
+];
+
+const posseDiretoriaImageAlts = [
+  "Cardeal Kátia recebe o colete na passagem da Diretoria Regional, diante da bandeira do MC Os Papas",
+  "Cardeal Kátia veste o colete diante da bandeira do MC Os Papas após assumir a Diretoria Regional",
+  "Cardeal Kátia cumprimenta o Bispo Panthro durante a posse dele como Secretário",
+  "Bispo Panthro olha para o colete ao lado de Kátia durante a posse como Secretário",
+  "Bispo Panthro e Cardeal Kátia frente a frente diante da bandeira na posse do Secretário",
+  "Cardeal Kátia e Cardeal Jotacê conversam durante a posse dele como Tesoureiro",
+  "Cardeal Jotacê com as mãos junto ao colete, de frente para Kátia, durante a posse como Tesoureiro",
+  "Cardeal Kátia aplaude ao lado do Cardeal Jotacê após a posse do Tesoureiro",
+  "Integrantes do MC Os Papas e do MG Old Sailor posam juntos no pátio da sede parceira",
+];
 
 const sedeAberta110426Images = [
   `${sedeAberta110426BasePath}/imagem-01.jpeg`,
@@ -30,6 +55,35 @@ const visitaMcbda210326ImageAlts = visitaMcbda210326Images.map(
 );
 
 export const brasiliaEvents: EventGalleryItem[] = [
+  {
+    id: "posse-diretoria-05-12-2026",
+    title: "Posse da nova Diretoria da Regional Brasília",
+    date: "5 de dezembro de 2026",
+    location: "Brasília/DF • Sede do MG parceiro Old Sailor",
+    description:
+      "Em 5 de dezembro de 2026, na sede do MG parceiro Old Sailor, foi realizada a posse da nova Diretoria da Regional Brasília do MC Os Papas. A Cardeal Kátia assumiu como Diretora Regional, o Cardeal Jotacê como Tesoureiro e o Bispo Panthro como Secretário. O encontro registrou a passagem da diretoria e a confraternização com integrantes do MG Old Sailor.",
+    coverImage: posseDiretoriaImages[0],
+    coverImageAlt: posseDiretoriaImageAlts[0],
+    images: posseDiretoriaImages,
+    imageAlts: posseDiretoriaImageAlts,
+    videosAfterImageCount: 2,
+    videos: [
+      {
+        src: `${posseDiretoriaBasePath}/video-01.mp4`,
+        poster: `${posseDiretoriaBasePath}/poster-video-01.webp`,
+        posterAlt: "Cardeal Kátia fala diante da bandeira do MC Os Papas",
+        label: "Pronunciamento da Cardeal Kátia na posse da Diretoria Regional Brasília",
+        type: "video/mp4",
+      },
+      {
+        src: `${posseDiretoriaBasePath}/video-02.mp4`,
+        poster: `${posseDiretoriaBasePath}/poster-video-02.webp`,
+        posterAlt: "Cardeal Kátia recebe o colete diante da bandeira do MC Os Papas",
+        label: "Cerimônia de passagem da Diretoria Regional Brasília para a Cardeal Kátia",
+        type: "video/mp4",
+      },
+    ],
+  },
   {
     id: "sede-aberta-11-04-26",
     title: "SEDE ABERTA",

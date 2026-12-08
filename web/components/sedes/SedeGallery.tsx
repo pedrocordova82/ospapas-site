@@ -44,10 +44,11 @@ export function SedeGallery({ images, sedeName, events }: SedeGalleryProps) {
                 id={event.id}
                 type="button"
                 onClick={(clickEvent) => openEvent(event, clickEvent.currentTarget)}
-                className="group overflow-hidden rounded-xl border border-white/10 bg-[color:var(--color-bg-900)] text-left cursor-pointer transition"
+                className="group flex flex-col overflow-hidden rounded-xl border border-white/10 bg-[color:var(--color-bg-900)] text-left cursor-pointer transition"
                 aria-label={`Abrir galeria do evento ${event.title}`}
+                aria-describedby={event.description && event.id ? `${event.id}-description` : undefined}
               >
-                <div className="relative h-48 w-full overflow-hidden sm:h-52">
+                <div className="relative h-48 w-full shrink-0 overflow-hidden sm:h-52">
                   <Image
                     src={event.coverImage}
                     alt={event.coverImageAlt ?? event.title}
@@ -59,6 +60,11 @@ export function SedeGallery({ images, sedeName, events }: SedeGalleryProps) {
                   <h3 className="font-heading text-2xl uppercase tracking-[0.04em] text-white sm:text-3xl">{event.title}</h3>
                   <p className="mt-3 text-xs uppercase tracking-[0.12em] text-[color:var(--color-gold-500)]">{event.date}</p>
                   {event.location ? <p className="mt-1 text-sm text-white/80">{event.location}</p> : null}
+                  {event.description ? (
+                    <p id={event.id ? `${event.id}-description` : undefined} className="mt-3 text-sm leading-6 text-white/80">
+                      {event.description}
+                    </p>
+                  ) : null}
                 </div>
               </button>
             ))}
