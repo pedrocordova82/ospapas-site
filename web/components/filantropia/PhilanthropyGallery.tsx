@@ -7,6 +7,7 @@ type PhilanthropyGalleryProps = {
   actionTitle: string;
   images: string[];
   imageAlts?: string[];
+  imagePreviewFits?: Record<string, "cover" | "contain">;
   galleryLabel?: string;
   previewLimit?: number;
   completeGalleryAriaLabel?: string;
@@ -16,6 +17,7 @@ export function PhilanthropyGallery({
   actionTitle,
   images,
   imageAlts,
+  imagePreviewFits,
   galleryLabel,
   previewLimit,
   completeGalleryAriaLabel,
@@ -97,7 +99,9 @@ export function PhilanthropyGallery({
               src={src}
               alt={getImageAlt(imageIndex)}
               fill
-              className="object-cover transition duration-300 group-hover:scale-[1.03] group-focus-visible:scale-[1.03]"
+              className={imagePreviewFits?.[src] === "contain"
+                ? "object-contain"
+                : "object-cover transition duration-300 group-hover:scale-[1.03] group-focus-visible:scale-[1.03]"}
               sizes="(max-width: 639px) 50vw, (max-width: 1023px) 50vw, 33vw"
             />
             <span className="absolute inset-x-0 bottom-0 flex items-end bg-gradient-to-t from-black/80 to-transparent px-3 pb-3 pt-10 text-xs font-semibold uppercase tracking-[0.12em] text-white opacity-0 transition group-hover:opacity-100 group-focus-visible:opacity-100">

@@ -19,6 +19,7 @@ export type EventGalleryItem = {
   description?: string;
   coverImage: string;
   coverImageAlt?: string;
+  coverImageFit?: "cover" | "contain";
   images: string[];
   imageAlts?: string[];
   videos?: EventGalleryVideo[];

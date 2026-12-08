@@ -3,6 +3,7 @@ import Image from "next/image";
 import { HistoricalActionCard } from "@/components/filantropia/HistoricalActionCard";
 import { PhilanthropyGallery } from "@/components/filantropia/PhilanthropyGallery";
 import { PhilanthropyVideoCarousel } from "@/components/filantropia/PhilanthropyVideoCarousel";
+import { centroEspiritaAndreLuiz } from "@/data/filantropia/centro-espirita-andre-luiz";
 
 type PhilanthropyAction = {
   id: string;
@@ -12,6 +13,7 @@ type PhilanthropyAction = {
   impact?: string;
   images: string[];
   imageAlts?: string[];
+  imagePreviewFits?: Record<string, "cover" | "contain">;
   photoPreviewLimit?: number;
   videos: {
     src: string;
@@ -19,7 +21,7 @@ type PhilanthropyAction = {
     label?: string;
   }[];
   videoPreviewLimit?: number;
-  videoGridVariant?: "default" | "compact";
+  videoGridVariant?: "default" | "compact" | "bounded";
 };
 
 type HistoricalAction = {
@@ -92,58 +94,14 @@ const paroquiaRainhaDaPazImageAlts = paroquiaRainhaDaPazImages.map(
 );
 
 const casaraoDosIdososBasePath = "/images/filantropia/casarao-dos-idosos";
-const centroEspiritaAndreLuizBasePath = "/images/filantropia/centro-espirita-andre-luiz-2026";
 
 const philanthropyActions: PhilanthropyAction[] = [
   {
-    id: "centro-espirita-andre-luiz-2026",
-    eyebrow: "Brasília/DF",
-    title: "Centro Espírita André Luiz",
-    description:
-      "Em 5 de dezembro de 2026, a Regional Brasília do MC Os Papas realizou uma ação filantrópica em benefício do Centro Espírita André Luiz, com a doação de alimentos. A iniciativa reafirma o compromisso do motoclube com a solidariedade, a irmandade e o cuidado com quem mais precisa.",
-    impact: "Dezembro de 2026 • Doação de alimentos",
-    images: [
-      `${centroEspiritaAndreLuizBasePath}/foto-01.webp`,
-      `${centroEspiritaAndreLuizBasePath}/foto-02.webp`,
-    ],
-    imageAlts: [
-      "Participantes com a bandeira do MC Os Papas e carrinhos de alimentos em frente ao Centro Espírita André Luiz",
-      "Participante ao lado de um carrinho com alimentos para doação no atacadista",
-    ],
-    videos: [
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-01.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-01.jpg`,
-        label: "vídeo de apresentação dos alimentos no porta-malas",
-      },
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-04.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-04.jpg`,
-        label: "vídeo com duas participantes ao lado dos alimentos",
-      },
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-02.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-02.jpg`,
-        label: "vídeo com registro da doação ao lado do veículo",
-      },
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-03.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-03.jpg`,
-        label: "vídeo com registro mais longo dos alimentos reunidos para doação",
-      },
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-05.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-05.jpg`,
-        label: "vídeo com a apresentação completa de duas participantes junto aos alimentos",
-      },
-      {
-        src: `${centroEspiritaAndreLuizBasePath}/video-06.mp4`,
-        poster: `${centroEspiritaAndreLuizBasePath}/poster-video-06.jpg`,
-        label: "vídeo da transferência dos alimentos do carro para os carrinhos",
-      },
-    ],
-    videoPreviewLimit: 2,
-    videoGridVariant: "compact",
+    ...centroEspiritaAndreLuiz,
+    eyebrow: centroEspiritaAndreLuiz.location,
+    imagePreviewFits: { [centroEspiritaAndreLuiz.images[1]]: "contain" },
+    videoPreviewLimit: 4,
+    videoGridVariant: "bounded",
   },
   {
     id: "casarao-dos-idosos-irma-benigna",
@@ -387,6 +345,7 @@ export default function FilantropiaPage() {
                   actionTitle={action.title}
                   images={action.images}
                   imageAlts={action.imageAlts}
+                  imagePreviewFits={action.imagePreviewFits}
                   previewLimit={action.photoPreviewLimit}
                   completeGalleryAriaLabel={`Abrir galeria completa da ação no ${action.title}`}
                 />

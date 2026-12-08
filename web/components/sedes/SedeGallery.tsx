@@ -53,7 +53,9 @@ export function SedeGallery({ images, sedeName, events }: SedeGalleryProps) {
                     src={event.coverImage}
                     alt={event.coverImageAlt ?? event.title}
                     fill
-                    className="object-cover transition duration-300 group-hover:scale-[1.03]"
+                    className={event.coverImageFit === "contain"
+                      ? "object-contain"
+                      : "object-cover transition duration-300 group-hover:scale-[1.03]"}
                   />
                 </div>
                 <div className="p-5">
