@@ -42,6 +42,13 @@ jobs:
       - name: Build static site
         run: npm run build
 
+      - name: Verificar reserva de mídia pública na exportação
+        run: |
+          if [ -e out/media-publica ] || [ -L out/media-publica ]; then
+            echo 'Erro: a exportação web/out/ contém a entrada reservada media-publica. Corrija o conflito antes de publicar.' >&2
+            exit 1
+          fi
+
       - name: Configure AWS credentials
         uses: aws-actions/configure-aws-credentials@v4
         with:
@@ -50,7 +57,9 @@ jobs:
 
       - name: Sync static files to S3
         run: |
-          aws s3 sync out/ s3://${S3_BUCKET} --delete
+          aws s3 sync out/ s3://${S3_BUCKET} --delete \
+            --exclude "media-publica" \
+            --exclude "media-publica/*"
 
       - name: Set no-cache headers for HTML files
         run: |
@@ -58,6 +67,8 @@ jobs:
             --recursive \
             --exclude "*" \
             --include "*.html" \
+            --exclude "media-publica" \
+            --exclude "media-publica/*" \
             --cache-control "no-cache, no-store, must-revalidate" \
             --content-type "text/html" \
             --metadata-directive REPLACE
@@ -68,6 +79,8 @@ jobs:
             --recursive \
             --exclude "*" \
             --include "*.txt" \
+            --exclude "media-publica" \
+            --exclude "media-publica/*" \
             --cache-control "no-cache, no-store, must-revalidate" \
             --content-type "text/plain" \
             --metadata-directive REPLACE
@@ -94,6 +107,8 @@ jobs:
             --include "*.webm" \
             --include "*.woff" \
             --include "*.woff2" \
+            --exclude "media-publica" \
+            --exclude "media-publica/*" \
             --cache-control "public, max-age=31536000, immutable" \
             --metadata-directive REPLACE
 
