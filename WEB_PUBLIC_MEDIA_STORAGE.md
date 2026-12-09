@@ -4,7 +4,7 @@
 
 O workflow de produção roda em push para `main`. Configura Node.js 24, instala dependências e exporta o site estático em `web/out/`. Usa OIDC com a role `GitHubActionsDeployMcOsPapasSiteRole` para sincronizar o bucket `mcospapas-site-prod` em `us-east-1`, aplicar cabeçalhos aos arquivos estáticos e invalidar `/*` na distribuição CloudFront existente. Esses dados vêm da configuração do repositório. [Workflow](.github/workflows/deploy-aws.yml)
 
-A chave exata `media-publica` e o prefixo `media-publica/` são reservados para mídias públicas carregadas diretamente no S3 por uma identidade autorizada para essa operação. Originais privados, evidências, backups e mídias administrativas usam seus próprios fluxos de armazenamento. O portal administrativo tem um ciclo independente e a compatibilidade futura depende da revisão da arquitetura e das permissões de cada ambiente. [Arquitetura administrativa](ADMIN_ARCHITECTURE.md)
+A chave exata `media-publica` e o prefixo `media-publica/` são reservados para mídias públicas carregadas diretamente no S3 por uma identidade autorizada para essa operação. Originais privados, evidências, backups e mídias administrativas usam seus próprios fluxos de armazenamento. O portal administrativo tem um ciclo independente e a compatibilidade futura depende da revisão da arquitetura e das permissões de cada ambiente. [Arquitetura administrativa](https://github.com/pedrocordova82/ospapas-site/blob/39e856d39d52066c30576d940ec345bb420e90ff/ADMIN_ARCHITECTURE.md)
 
 Caminhos planejados para a etapa futura, todos ainda pendentes de criação.
 
@@ -81,6 +81,6 @@ Para uploads definitivos, usar a identidade autorizada e uma chave nova por vers
 
 Os quatro comandos S3 foram testados com AWS CLI 1.46.3 e Moto 5.2.7 em loopback, com credenciais sintéticas. O teste conferiu inventário, bytes, cabeçalhos, ETags, metadados e tags antes e depois, inclusive com entradas locais conflitantes. A distribuição da AWS CLI do runner, as políticas IAM e o comportamento real de origem, cache, Range e retenção precisam da homologação descrita acima.
 
-A alteração tem custo incremental de infraestrutura previsto de **R$ 0,00**. O teto de **R$ 50,00 mensais** é global. Antes dos uploads, estimar e acompanhar armazenamento de versões e objetos de teste, volume de reprodução, solicitações Range, transferência, cache e recarga da origem após invalidações. Considerar franquias, câmbio, tributos e os demais serviços no cálculo. [Estimativa administrativa](ADMIN_COST_ESTIMATE.md)
+A alteração tem custo incremental de infraestrutura previsto de **R$ 0,00**. O teto de **R$ 50,00 mensais** é global. Antes dos uploads, estimar e acompanhar armazenamento de versões e objetos de teste, volume de reprodução, solicitações Range, transferência, cache e recarga da origem após invalidações. Considerar franquias, câmbio, tributos e os demais serviços no cálculo. [Estimativa administrativa](https://github.com/pedrocordova82/ospapas-site/blob/39e856d39d52066c30576d940ec345bb420e90ff/ADMIN_COST_ESTIMATE.md)
 
 A conversão Full HD, a conferência audiovisual da ordem da posse, o upload dos quatro MP4 e a integração das URLs ficam para a Correção 03.
