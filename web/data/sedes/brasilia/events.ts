@@ -1,4 +1,5 @@
 import type { EventGalleryItem } from "@/components/ui/EventGalleryModal";
+import { centroEspiritaAndreLuiz } from "@/data/filantropia/centro-espirita-andre-luiz";
 
 const sedeAberta110426BasePath = "/images/brasilia/events/sede-aberta-11-04-26";
 const visitaMcbda210326BasePath = "/images/brasilia/events/visita-mcbda-11-03-26";
@@ -64,9 +65,10 @@ export const brasiliaEvents: EventGalleryItem[] = [
       "Em 5 de dezembro de 2026, na sede do MG parceiro Old Sailor, foi realizada a posse da nova Diretoria da Regional Brasília do MC Os Papas. A Cardeal Kátia assumiu como Diretora Regional, o Cardeal Jotacê como Tesoureiro e o Bispo Panthro como Secretário. O encontro registrou a passagem da diretoria e a confraternização com integrantes do MG Old Sailor.",
     coverImage: posseDiretoriaImages[0],
     coverImageAlt: posseDiretoriaImageAlts[0],
+    coverImageFit: "contain",
     images: posseDiretoriaImages,
     imageAlts: posseDiretoriaImageAlts,
-    videosAfterImageCount: 2,
+    videosAfterImageCount: 0,
     videos: [
       {
         src: `${posseDiretoriaBasePath}/video-01.mp4`,
@@ -83,6 +85,12 @@ export const brasiliaEvents: EventGalleryItem[] = [
         type: "video/mp4",
       },
     ],
+  },
+  {
+    ...centroEspiritaAndreLuiz,
+    title: `Filantropia — ${centroEspiritaAndreLuiz.title}`,
+    coverImage: centroEspiritaAndreLuiz.images[0],
+    coverImageAlt: centroEspiritaAndreLuiz.imageAlts[0],
   },
   {
     id: "sede-aberta-11-04-26",

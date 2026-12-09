@@ -1,5 +1,6 @@
 "use client";
 
+import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
 
 type PhilanthropyVideoCarouselProps = {
@@ -10,8 +11,14 @@ type PhilanthropyVideoCarouselProps = {
     label?: string;
   }[];
   previewLimit?: number;
-  previewGridVariant?: "default" | "compact";
+  previewGridVariant?: "default" | "compact" | "bounded";
   completeGalleryAriaLabel?: string;
+};
+
+const previewGridClasses = {
+  default: "mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4",
+  compact: "mt-5 grid max-w-48 grid-cols-1 gap-4 sm:max-w-[25rem] sm:grid-cols-2",
+  bounded: "mt-5 grid max-w-[30rem] grid-cols-2 gap-3 sm:gap-4 lg:max-w-4xl lg:grid-cols-4",
 };
 
 export function PhilanthropyVideoCarousel({
@@ -27,10 +34,6 @@ export function PhilanthropyVideoCarousel({
   const isOpen = selectedIndex !== null;
   const visibleVideos = previewLimit ? videos.slice(0, previewLimit) : videos;
   const hasCompleteVideoCta = previewLimit ? videos.length > previewLimit : false;
-  const previewGridClassName =
-    previewGridVariant === "compact"
-      ? "mt-5 grid max-w-48 grid-cols-1 gap-4 sm:max-w-[25rem] sm:grid-cols-2"
-      : "mt-5 grid grid-cols-2 gap-3 sm:gap-4 lg:grid-cols-4";
   const showPreviewLabels = previewGridVariant !== "compact";
 
   const closeModal = useCallback(() => {
@@ -92,21 +95,20 @@ export function PhilanthropyVideoCarousel({
       aria-label={`Abrir ${video.label ?? `vídeo ${videoIndex + 1}`} de ${actionTitle}`}
       className="group relative aspect-[9/16] w-full overflow-hidden rounded-lg border border-white/10 bg-black text-left shadow-lg shadow-black/20 transition hover:border-[color:var(--color-gold-500)]/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-[color:var(--color-gold-500)] focus-visible:ring-offset-2 focus-visible:ring-offset-[color:var(--color-bg-950)]"
     >
-      <video
-        muted
-        playsInline
-        preload="metadata"
-        aria-hidden="true"
-        className="pointer-events-none h-full w-full object-cover opacity-80 transition duration-300 group-hover:scale-[1.03] group-hover:opacity-100 group-focus-visible:scale-[1.03] group-focus-visible:opacity-100"
-        {...(video.poster ? { poster: video.poster } : {})}
-      >
-        <source src={video.src} type="video/mp4" />
-      </video>
+      {video.poster ? (
+        <Image
+          src={video.poster}
+          alt=""
+          fill
+          sizes="(min-width: 1024px) 224px, (min-width: 640px) 240px, 50vw"
+          className="pointer-events-none object-cover opacity-80 transition duration-300 group-hover:scale-[1.03] group-hover:opacity-100 group-focus-visible:scale-[1.03] group-focus-visible:opacity-100"
+        />
+      ) : null}
       <span className="absolute inset-0 bg-black/20 transition group-hover:bg-black/10 group-focus-visible:bg-black/10" />
       <span className="absolute left-1/2 top-1/2 flex h-14 w-14 -translate-x-1/2 -translate-y-1/2 items-center justify-center rounded-full border border-[color:var(--color-gold-500)]/70 bg-black/65 text-xl text-[color:var(--color-gold-500)] transition group-hover:scale-105 group-hover:bg-black/80">
         ▶
       </span>
-      {showLabel ? (
+      {showLabel || !video.poster ? (
         <span className="absolute inset-x-0 bottom-0 bg-gradient-to-t from-black/85 to-transparent px-3 pb-3 pt-10 text-xs font-semibold uppercase tracking-[0.12em] text-white">
           {video.label ?? `Vídeo ${String(videoIndex + 1).padStart(2, "0")}`}
         </span>
@@ -117,7 +119,7 @@ export function PhilanthropyVideoCarousel({
   return (
     <>
       {previewLimit ? (
-        <div className={previewGridClassName}>
+        <div className={previewGridClasses[previewGridVariant]}>
           {visibleVideos.map((video, videoIndex) => renderVideoButton(video, videoIndex, showPreviewLabels))}
         </div>
       ) : (
