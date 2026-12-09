@@ -749,22 +749,43 @@ test('Desativação revoga credenciais emitidas, inclusive após reativação', 
   assert.equal((await json<Page>(await api('regionais', brasilia2))).totalDocs, 1)
 })
 
-test('A última conta Geral fica protegida em alterações sequenciais e concorrentes', async () => {
+test('A última conta Geral fica protegida em alterações sequenciais e concorrentes', async t => {
   await denied(await api(`users/${geral.user.id}`, geral, 'PATCH', { ativo: false }), [409])
   await denied(await api(`users/${geral.user.id}`, geral, 'PATCH', { perfil: 'regional', regional: df.id }), [409])
   const email = regionEmail('segundo-geral')
   const second = await write('users', geral, { nome: 'Operador fictício', email, password, perfil: 'geral' }, true)
   const secondSession = await login(email)
   const requests = await Promise.all([local(geral), local(secondSession)])
-  const outcomes = await Promise.allSettled([geral.user.id, second.id].map((id, index) =>
+  const ids = [geral.user.id, second.id]
+  const outcomes = await Promise.allSettled(ids.map((id, index) =>
     payload.update({ collection: 'users', id, req: requests[index], overrideAccess: false, data: { ativo: false } }),
   ))
-  assert.equal(outcomes.filter(result => result.status === 'fulfilled').length, 1)
+  const completed = outcomes.filter(result => result.status === 'fulfilled').length
   const rejected = outcomes.find(result => result.status === 'rejected')
-  assert.equal(rejected?.reason.status, 409)
-  assert.equal((await payload.count({
+  const active = (await payload.count({
     collection: 'users', overrideAccess: true, where: { perfil: { equals: 'geral' }, ativo: { equals: true } },
-  })).totalDocs, 1)
+  })).totalDocs
+  const { rows: [evidence] } = await mediaPool(payload).query(`
+    SELECT (SELECT count(*)::int FROM poc_audit WHERE entidade='users'
+      AND registro IN (SELECT id::text FROM unnest($1::int[]) AS id)
+      AND resultado='sucesso' AND anterior->>'ativo'='true' AND novo->>'ativo'='false') AS desativacoes_auditadas,
+      (SELECT count(*)::int FROM poc_security_intents WHERE entidade='users' AND registro=ANY($1::int[])
+        AND estado='concluida') AS intencoes_concluidas,
+      (SELECT count(*)::int FROM poc_security_intents WHERE entidade='users' AND registro=ANY($1::int[])
+        AND estado='pendente') AS intencoes_pendentes
+  `, [ids])
+  const reason = rejected?.reason
+  const message = [
+    'Mantenha pelo menos um Administrador Geral ativo.',
+    'As contas gerais foram alteradas simultaneamente. Consulte o estado atual.',
+    'Outra mudança de segurança está em andamento.',
+    'Mudança de segurança pendente de reconciliação.',
+  ].find(value => value === reason?.message)
+  t.diagnostic(JSON.stringify({ concluidas: completed, recusa: reason?.status, mensagem: message, gerais_ativos: active, ...evidence }))
+  assert.equal(completed, 1)
+  assert.equal(active, 1)
+  assert.equal(reason?.status, 409)
+  assert.deepEqual(evidence, { desativacoes_auditadas: 1, intencoes_concluidas: 1, intencoes_pendentes: 0 })
   if (!(await persisted('users', geral.user.id)).ativo) {
     await write(`users/${geral.user.id}`, secondSession, { ativo: true })
     geral = await login(POC_ADMIN_EMAIL!, POC_ADMIN_PASSWORD!)
