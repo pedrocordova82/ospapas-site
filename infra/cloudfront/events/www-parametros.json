@@ -1,0 +1,44 @@
+{
+  "version": "1.0",
+  "context": {
+    "eventType": "viewer-request"
+  },
+  "viewer": {
+    "ip": "192.0.2.1"
+  },
+  "request": {
+    "method": "GET",
+    "uri": "/filantropia",
+    "querystring": {
+      "origem": {
+        "value": "instagram"
+      },
+      "tag": {
+        "value": "papas",
+        "multiValue": [
+          {
+            "value": "papas"
+          },
+          {
+            "value": ""
+          },
+          {
+            "value": "bras%C3%ADlia"
+          }
+        ]
+      },
+      "utm_medium": {
+        "value": "social"
+      },
+      "busca": {
+        "value": "a+b%2Bc%26d%3De"
+      }
+    },
+    "headers": {
+      "host": {
+        "value": "www.mcospapas.com.br"
+      }
+    },
+    "cookies": {}
+  }
+}
