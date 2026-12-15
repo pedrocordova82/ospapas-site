@@ -24,12 +24,31 @@ function event(uri, host = apex, querystring = {}, method = "GET") {
   };
 }
 
+// Compara os bytes textuais sem decodificar escapes nem converter "+" em espaço.
+function locationParts(location) {
+  const index = location.indexOf("?");
+  if (index === -1) return { base: location, groups: new Map() };
+  const groups = new Map();
+  for (const pair of location.slice(index + 1).split("&")) {
+    const separator = pair.indexOf("=");
+    assert.ok(separator >= 0, "Par sem sinal de igualdade");
+    const key = pair.slice(0, separator);
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(pair.slice(separator + 1));
+  }
+  return { base: location.slice(0, index), groups };
+}
+
+function assertLocation(actual, expected) {
+  assert.deepStrictEqual(locationParts(actual), locationParts(expected));
+}
+
 function redirect(input, location) {
   const original = structuredClone(input);
   const response = handler(input);
   assert.equal(response.statusCode, 301);
   assert.equal(response.statusDescription, "Moved Permanently");
-  assert.equal(response.headers.location.value, "https://" + apex + location);
+  assertLocation(response.headers.location.value, "https://" + apex + location);
   assert.deepEqual(input, original);
 }
 
@@ -136,6 +155,65 @@ for (const [name, uri, status] of [
     else forwarded(input, uri);
   });
 }
+
+function fixture(name) {
+  const bytes = readFileSync(join(__dirname, "events", name + ".json"));
+  assert.ok(bytes.length < 10000);
+  return JSON.parse(bytes);
+}
+
+test("www-parametros aceita a ordem observada na AWS e outras ordens de propriedades", () => {
+  const input = fixture("www-parametros");
+  const observed = "/filantropia?tag=papas&tag=&tag=bras%C3%ADlia&utm_medium=social&busca=a+b%2Bc%26d%3De&origem=instagram";
+  redirect(input, observed);
+  input.request.querystring = Object.fromEntries(Object.entries(input.request.querystring).reverse());
+  redirect(input, observed);
+});
+
+test("comparador rejeita perda, duplicação, troca de ordem, codificação ou destino", () => {
+  const base = "https://" + apex + "/agenda";
+  const query = "?a=1&a=&a=2&b=%2B+";
+  const expected = base + query;
+  assertLocation(base + "?b=%2B+&a=1&a=&a=2", expected);
+  for (const altered of [
+    "?a=1&a=2&b=%2B+", query + "&a=2", "?a=2&a=&a=1&b=%2B+",
+    "?a=1&a=&a=2&b=%2b+", "?a=1&a=&a=2&b=%2B%20", "?a=1&a=&a=2&c=%2B+",
+    "?a=1&a=&a=2", "?a=1&a=&a=2&b=++", "?a=1&a&a=2&b=%2B+",
+  ]) assert.throws(() => assertLocation(base + altered, expected), assert.AssertionError);
+  for (const changed of ["http://" + apex + "/agenda", base + "/", "https://outro.example/agenda"]) {
+    assert.throws(() => assertLocation(changed + query, expected), assert.AssertionError);
+  }
+});
+
+for (const count of [64, 128]) {
+  const names = Array.from({ length: count }, (_, i) => "p" + i);
+  test(count + " parâmetros distintos", () => {
+    redirect(fixture(count + "-parametros"), "/agenda?" + names.map(k => k + "=abc").join("&"));
+  });
+  test(count + " valores repetidos em ordem", () => {
+    redirect(fixture(count + "-repetidos"), "/agenda?" + names.map(k => "tag=" + k).join("&"));
+  });
+}
+
+test("consulta extensa sem truncamento", () => {
+  redirect(fixture("consulta-extensa"), "/agenda?q=" + "a".repeat(7000));
+  const dense = "%2B+%20".repeat(1000);
+  redirect(event("/", www, { q: { value: dense } }), "/?q=" + dense);
+});
+
+test("escapes mistos nos nomes e valores, Unicode, separadores e espaços", () => {
+  redirect(fixture("escapes"), "/agenda?%2B%20+%25zz%26%3D=a%C3%A7%C3%A3o%20%F0%9F%8F%8D+%20%2b%26%3D%26%3D%25%250%25");
+});
+
+test("caminho longo válido e bloqueios no fim do caminho", () => {
+  forwarded(fixture("caminho-extenso"));
+  const prefix = "/" + "a".repeat(7000) + "/";
+  const safe = prefix + ".../%20%23%3F/%2eabc/";
+  redirect(event(safe, www), safe);
+  for (const tail of ["/", ".", "%2e.", "%2F", "%5C", "%0a", "%", "%A", "%gg", "x#"]) {
+    forwarded(event(prefix + tail, www));
+  }
+});
 
 const { CLOUDFRONT_EXPORT_MAIN, CLOUDFRONT_EXPORT_DEV } = process.env;
 const exportsProvided = CLOUDFRONT_EXPORT_MAIN || CLOUDFRONT_EXPORT_DEV;

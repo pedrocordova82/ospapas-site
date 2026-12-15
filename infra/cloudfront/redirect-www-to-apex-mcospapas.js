@@ -19,18 +19,60 @@ var PUBLIC_ROUTES = [
   "/sobre"
 ];
 
+function hexDigit(code) {
+  if (code >= 48 && code <= 57) return code - 48;
+  if (code >= 65 && code <= 70) return code - 55;
+  if (code >= 97 && code <= 102) return code - 87;
+  return -1;
+}
+
+function escapeByte(text, start) {
+  var high = hexDigit(text.charCodeAt(start));
+  var low = hexDigit(text.charCodeAt(start + 1));
+  return high < 0 || low < 0 ? -1 : high * 16 + low;
+}
+
 function isSafeRedirectPath(uri) {
-  return uri.charAt(0) === "/" && uri.indexOf("//") === -1 &&
-    !/[\x00-\x20\x7f\\?#]/.test(uri) &&
-    !/%(?![0-9a-f]{2})|%(?:0[0-9a-f]|1[0-9a-f]|2f|5c|7f)/i.test(uri) &&
-    !/(?:^|\/)(?:\.|%2e){1,2}(?:\/|$)/i.test(uri);
+  if (uri.charAt(0) !== "/") return false;
+  // -1 indica um segmento que contém algo além de pontos.
+  var dots = 0;
+  for (var i = 1; i < uri.length; i++) {
+    var ch = uri.charAt(i);
+    if (ch === "/") {
+      if (dots >= 0 && dots <= 2) return false;
+      dots = 0;
+      continue;
+    }
+    if (ch === "%") {
+      var byte = escapeByte(uri, i + 1);
+      if (byte < 32 || byte === 47 || byte === 92 || byte === 127) return false;
+      ch = String.fromCharCode(byte);
+      i += 2;
+    } else if (ch <= " " || ch === "?" || ch === "#" || ch === "\\" || ch === "\x7f") {
+      return false;
+    }
+    dots = ch === "." && dots >= 0 ? dots + 1 : -1;
+  }
+  return dots !== 1 && dots !== 2;
 }
 
 function encodeQueryPart(part) {
-  // Mantém escapes válidos e o sinal de adição tal como aparecem no evento.
-  return encodeURIComponent(part).replace(/%25([0-9a-f]{2})|%2b/gi, function (_, hex) {
-    return hex ? "%" + hex : "+";
-  });
+  var encoded = encodeURIComponent(part);
+  var i = encoded.indexOf("%");
+  if (i === -1) return encoded;
+  var chunks = [];
+  var start = 0;
+  // Restaura apenas o "+" e o "%" de escapes já válidos na entrada.
+  for (; i !== -1; i = encoded.indexOf("%", i + 3)) {
+    var token = encoded.slice(i + 1, i + 3);
+    if (token === "2B" || (token === "25" && escapeByte(encoded, i + 3) >= 0)) {
+      chunks.push(encoded.slice(start, i), token === "2B" ? "+" : "%");
+      start = i + 3;
+    }
+  }
+  if (!start) return encoded;
+  chunks.push(encoded.slice(start));
+  return chunks.join("");
 }
 
 function serializeQuery(querystring) {
@@ -61,6 +103,7 @@ function handler(event) {
     try {
       query = serializeQuery(request.querystring);
     } catch (error) {
+      if (error.name !== "URIError" && error.name !== "TypeError") throw error;
       // Um evento malformado não deve gerar um cabeçalho Location parcial.
       return request;
     }
