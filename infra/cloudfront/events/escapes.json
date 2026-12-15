@@ -1,0 +1,1 @@
+{"version":"1.0","context":{"eventType":"viewer-request"},"viewer":{"ip":"192.0.2.1"},"request":{"method":"GET","uri":"/agenda","headers":{"host":{"value":"www.mcospapas.com.br"},"range":{"value":"bytes=1024-2047"}},"cookies":{"teste":{"value":"abc"}},"querystring":{"%2B +%zz&=":{"value":"ação 🏍+ %2b%26%3D&=%25%0%"}}}}
