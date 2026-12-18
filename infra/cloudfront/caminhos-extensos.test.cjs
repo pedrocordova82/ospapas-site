@@ -1,4 +1,5 @@
 const assert = require("node:assert/strict");
+const { isUtf8 } = require("node:buffer");
 const { createHash } = require("node:crypto");
 const { readFileSync } = require("node:fs");
 const { join } = require("node:path");
@@ -44,7 +45,7 @@ test("caminhos com cada byte escapado, isolado e após byte fora de UTF-8", () =
         event.request.uri = prefix + "%" + token;
         const input = structuredClone(event);
         const output = candidate(input);
-        if (byte < 32 || [46, 47, 92, 127].includes(byte)) {
+        if (prefix !== "/" || byte < 32 || byte >= 127 || [46, 47, 92].includes(byte)) {
           assert.equal(output, input.request);
         } else {
           assert.equal(output.statusCode, 301);
@@ -64,6 +65,28 @@ test("uma falha de execução durante a inspeção deve ser propagada", () => {
   assert.throws(() => context.handler(input), RangeError);
 });
 
+test("URIError impede a serialização da consulta e mantém a mesma requisição", () => {
+  const context = {};
+  runInNewContext(readFileSync(join(__dirname, file), "utf8"), context);
+  context.serializeQuery = () => assert.fail("consulta processada após URIError");
+  const event = structuredClone(cases[0].event);
+  event.request.uri = "/%FF";
+  const before = structuredClone(event);
+  assert.equal(context.handler(event), event.request);
+  assert.deepEqual(event, before);
+});
+
+// Verificação independente do decodeURIComponent, restrita a testes em Node.
+// Os candidatos anteriores já bloqueiam escapes malformados e caminhos inseguros.
+function checkAgainst(reference, event) {
+  const old = reference(structuredClone(event));
+  const runs = event.request.uri.match(/(?:%[a-f0-9]{2})+/gi) || [];
+  const invalid = runs.some(run => !isUtf8(Buffer.from(run.replaceAll("%", ""), "hex")));
+  const changed = old.statusCode === 301 && invalid;
+  check(event, changed ? event.request : old);
+  return changed;
+}
+
 // Matriz externa e referência imutável do PR #42, disponíveis no pacote de auditoria.
 const previous = process.env.CLOUDFRONT_PR42;
 if (previous) {
@@ -81,14 +104,45 @@ if (previous) {
     test("pacote v2: " + name, () => check(event, expected));
   }
 
-  test("diferencial PR #42: novos eventos e 4096 combinações determinísticas", () => {
-    for (const { event } of cases) check(event, reference(structuredClone(event)));
+  differential("PR #42", reference);
+}
+
+function differential(label, reference) {
+  test("diferencial " + label + ": casos de caminho e 4096 combinações determinísticas", t => {
+    const changed = cases.filter(({ event }) => checkAgainst(reference, event));
+    t.diagnostic("Mudanças por UTF-8 nos casos de caminho: " + changed.map(c => c.name).join(", "));
+    let changes = 0;
     const parts = ["/", ".", "%2e", "%2E", "%25", "%", "%2", "a", "?", "#", "\\", "%FF", "🏍", "%2F", " ", "..."];
     const input = structuredClone(cases[0].event);
     input.request.querystring = { tag: { value: "x+", multiValue: [{ value: "x+" }, { value: "" }] } };
     for (const a of parts) for (const b of parts) for (const c of parts) {
       input.request.uri = "/" + a + b + c;
-      check(input, reference(structuredClone(input)));
+      if (checkAgainst(reference, input)) changes++;
     }
+    t.diagnostic("Mudanças por UTF-8 nas combinações geradas: " + changes);
   });
+}
+
+// O pacote v3 é imutável. Só estes dois eventos históricos mudam de contrato.
+const pr43 = process.env.CLOUDFRONT_PR43;
+if (pr43) {
+  const source = readFileSync(join(pr43, file), "utf8");
+  assert.equal(createHash("sha256").update(source).digest("hex"),
+    "1d42924b832fde426a975a49672744998168aa30dd0e8b5f2474e34230603eb3");
+  const reference = load(source);
+  const historical = readFileSync(join(pr43, "resultados", "esperados.json"));
+  assert.equal(createHash("sha256").update(historical).digest("hex"),
+    "b56a73533ea2c93bc7664f1ee199806ea83edcca59e5c954a893cb40c7cd6875");
+  const changes = new Set(["bytes-fora-utf8", "escapes-literais"]);
+  const supplied = JSON.parse(historical);
+  assert.equal(supplied.length, 133);
+  for (const { name, expected } of supplied) {
+    const event = JSON.parse(readFileSync(join(pr43, "events", name + ".json")));
+    test("pacote v3: " + name, () => {
+      assert.deepEqual(structuredClone(reference(structuredClone(event))), expected);
+      if (changes.has(name)) assert.equal(expected.statusCode, 301);
+      check(event, changes.has(name) ? event.request : expected);
+    });
+  }
+  differential("PR #43", reference);
 }

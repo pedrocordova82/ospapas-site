@@ -44,13 +44,9 @@ function isSafeRedirectPath(uri) {
       // Uma única decodificação para inspeção. Location sempre usa a URI original.
       path = decodeURIComponent(uri);
     } catch (error) {
-      if (error.name !== "URIError") throw error;
-      // O contrato aceita bytes %HH mesmo fora de UTF-8. Valida-os individualmente.
-      for (var i = uri.indexOf("%"); i !== -1; i = uri.indexOf("%", i + 3)) {
-        var byte = escapeByte(uri, i + 1);
-        if (byte < 32 || byte === 47 || byte === 92 || byte === 127) return false;
-      }
-      path = uri.split("%2e").join(".").split("%2E").join(".");
+      // Sem UTF-8 válido, encaminha o pedido intacto e não constrói Location.
+      if (error instanceof URIError) return false;
+      throw error;
     }
   }
 
