@@ -33,27 +33,35 @@ function escapeByte(text, start) {
 }
 
 function isSafeRedirectPath(uri) {
-  if (uri.charAt(0) !== "/") return false;
-  // -1 indica um segmento que contém algo além de pontos.
-  var dots = 0;
-  for (var i = 1; i < uri.length; i++) {
-    var ch = uri.charAt(i);
-    if (ch === "/") {
-      if (dots >= 0 && dots <= 2) return false;
-      dots = 0;
-      continue;
+  if (uri.charAt(0) !== "/" || uri.indexOf("//") !== -1 ||
+      uri.indexOf(" ") !== -1 || uri.indexOf("?") !== -1 ||
+      uri.indexOf("#") !== -1) return false;
+
+  var path = uri;
+  if (uri.indexOf("%") !== -1) {
+    if (uri.indexOf("%2F") !== -1 || uri.indexOf("%2f") !== -1) return false;
+    try {
+      // Uma única decodificação para inspeção. Location sempre usa a URI original.
+      path = decodeURIComponent(uri);
+    } catch (error) {
+      if (error.name !== "URIError") throw error;
+      // O contrato aceita bytes %HH mesmo fora de UTF-8. Valida-os individualmente.
+      for (var i = uri.indexOf("%"); i !== -1; i = uri.indexOf("%", i + 3)) {
+        var byte = escapeByte(uri, i + 1);
+        if (byte < 32 || byte === 47 || byte === 92 || byte === 127) return false;
+      }
+      path = uri.split("%2e").join(".").split("%2E").join(".");
     }
-    if (ch === "%") {
-      var byte = escapeByte(uri, i + 1);
-      if (byte < 32 || byte === 47 || byte === 92 || byte === 127) return false;
-      ch = String.fromCharCode(byte);
-      i += 2;
-    } else if (ch <= " " || ch === "?" || ch === "#" || ch === "\\" || ch === "\x7f") {
-      return false;
-    }
-    dots = ch === "." && dots >= 0 ? dots + 1 : -1;
   }
-  return dots !== 1 && dots !== 2;
+
+  if (path.indexOf("\\") !== -1 || path.indexOf("\x7f") !== -1) return false;
+  // Número fixo de buscas nativas, independentemente do tamanho do caminho.
+  for (var code = 0; code < 32; code++) {
+    if (path.indexOf(String.fromCharCode(code)) !== -1) return false;
+  }
+  // A barra sentinela inclui o último segmento na verificação.
+  path += "/";
+  return path.indexOf("/./") === -1 && path.indexOf("/../") === -1;
 }
 
 function encodeQueryPart(part) {
