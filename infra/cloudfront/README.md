@@ -8,62 +8,58 @@ O comportamento LIVE relatado pela auditoria responde com 301 de `www` para o do
 
 O [JavaScript candidato](redirect-www-to-apex-mcospapas.js) pode ser usado diretamente pelo Work:
 
-- Tamanho de **3.932 bytes**.
-- SHA-256 `bf204e4304eff46a35547569ef7735626a317334f93a188914d65bdfea57f79c`.
+- Tamanho de **3.893 bytes**.
+- SHA-256 `8220b9c96ab00dca81a03b4bc4a46a4c01c4383447b9d14fdbf91f45be990414`.
 - Sintaxe ECMAScript 5 e APIs documentadas de strings, arrays, objetos e `encodeURIComponent`. O código não usa módulos, rede, filesystem, temporizadores ou logs. CloudFront Functions limita o código a 10 KB e a memória a 2 MB. A métrica **Compute utilization** de 0 a 100 deve ser lida junto com os erros e a saída da função em DEVELOPMENT. [Runtime 2.0](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/functions-javascript-runtime-20.html) · [Restrições](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-function-restrictions.html) · [Cotas](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/cloudfront-limits.html)
 
-## Revisão arquitetural — política UTF-8 no redirecionamento
+## Otimização consolidada após o PR #44
 
-O pacote `02A02-regressao-utf8-pr43.zip` registra a homologação externa de 18/12/2026 em DEVELOPMENT do [PR #43](https://github.com/pedrocordova82/ospapas-site/pull/43), merge `70da02c`. Candidato anterior de 4.191 bytes, SHA-256 `1d42924b832fde426a975a49672744998168aa30dd0e8b5f2474e34230603eb3`.
+O pacote externo `02A02-regressao-consolidada-pr44.zip` contém as evidências de 18 e 21/12/2026 para o [PR #44](https://github.com/pedrocordova82/ospapas-site/pull/44), merge `0c62c24`. O manifesto validou 330 arquivos. A revisão anterior tem 3.932 bytes e SHA-256 `bf204e4304eff46a35547569ef7735626a317334f93a188914d65bdfea57f79c`.
 
-Dos 133 eventos previstos, 20 eram prioritários. O primeiro, `bytes-fora-utf8`, recebeu `RangeError: Instruction limit exceeded`, saída `{}` e 79% de utilização. A execução parou com 132 pendentes. O resumo registra 11 verificações HTTP aprovadas antes e depois e LIVE preservada. O pacote não inclui backups nem cabeçalhos HTTP. Nenhuma dessas medições comprova o comportamento do novo candidato.
+O comparador v4 aplicado às 160 respostas individuais confirmou 153 aprovações, sete erros de execução e zero pendências. A média foi 31,54375%, a mediana 12% e o máximo 100%. Dos 46 casos acima de 50%, 12 chegaram a 80% ou mais. Três erros ocorreram até 50%, elevando a união a 49 casos. O relato externo registra preservação de LIVE e DEVELOPMENT. Esta etapa foi inteiramente local.
 
-O PR #43, ao receber URIError, examinava cada escape para aceitar bytes fora de UTF-8. Essa é a principal hipótese para a falha. O erro não aponta a instrução exata. Para o site institucional, o contrato revisado exige um caminho decodificável para construir Location. A política não autoriza nem bloqueia acesso ao S3.
+### Diagnóstico e comparação com a revisão anterior
 
-### Expectativas históricas e revisadas
+As sete respostas contêm `RangeError: Instruction limit exceeded` e saída vazia `{}`. A instrumentação local identifica trabalho repetido. As respostas não atribuem o erro a uma instrução específica.
 
-| Evento v3 | Histórico em Node | Contrato revisado |
-| --- | --- | --- |
-| `bytes-fora-utf8` | 301 com 2.700 escapes %FF em 8.101 bytes de URI | Encaminhar requisição intacta |
-| `escapes-literais` | 301 com %FF entre outros escapes | Encaminhar requisição intacta |
-| Outros 131 | Expectativa fornecida no pacote v3 | Idêntica |
-
-No ZIP de auditoria, `anterior/resultados/esperados.json` guarda as 133 expectativas originais. `resultados/esperados.json` combina as 133 revisadas e os 27 casos adicionais. Para os dois eventos autorizados, a expectativa é uma cópia da requisição de entrada. Os novos casos usam resultados declarados pelo contrato em `casos-caminhos.cjs`. Nenhuma expectativa foi extraída da execução do novo candidato.
-
-### Implementação e complexidade
-
-A única alteração no código de produção fica no tratamento de erro de `isSafeRedirectPath`. As buscas nativas verificam a barra inicial, barras duplicadas, espaços, delimitadores e barras codificadas. Quando há escapes, `decodeURIComponent` cria uma cópia apenas para inspeção. Se lançar `URIError`, a função de validação retorna falso imediatamente e o handler devolve o mesmo objeto de requisição, sem processar a consulta, construir Location, reescrever a URI ou criar outra resposta. As demais exceções se propagam.
-
-Continuam valendo as verificações de barra invertida, DEL, controles ASCII e segmentos de travessia literais, codificados ou mistos. Para entradas válidas, o 301 usa host fixo e URI original. A política não se estende à consulta. Por exemplo, `%FF` no parâmetro q continua preservado. A serialização e as demais partes do candidato permanecem idênticas byte a byte ao PR #43.
-
-No pior caso, tempo e espaço auxiliar continuam lineares no tamanho da URI e da consulta serializada. A validação deixa de fazer trabalho JavaScript por escape após URIError. A decodificação nativa ainda pode percorrer quase toda a URI quando o erro está no final. O caminho válido mantém até 32 buscas de controles. Não há truncamento, limite artificial, regex ou nova dependência no candidato.
-
-### Medição local e riscos residuais
-
-| Evento | Laços de caminho no PR #43 | Laços de caminho no candidato | Laço de encodeQueryPart no candidato |
+| Evento | Compute anterior | Iterações anteriores | Iterações novas |
 | --- | ---: | ---: | ---: |
-| bytes-fora-utf8 | 2.732 | 0 | 0 |
-| escapes-literais | 37 | 0 | 0 |
-| utf8-invalido-com-consulta | 33 | 0 | 0 |
-| utf8-consulta-mais | 32 | 32 | 8.100 |
-| utf8-consulta-escapes | 32 | 32 | 2.700 |
-| utf8-consulta-reservados | 32 | 32 | 2.700 |
-| utf8-consulta-multibyte | 32 | 32 | 2.700 |
+| utf8-muitos-nomes | 80% | 1.232 | 400 |
+| utf8-muitos-valores | 76% | 783 | 501 |
+| utf8-consulta-caminho | 71% | 1.334 | 1 |
+| utf8-consulta-multibyte | 60% | 2.734 | 1 |
+| utf8-consulta-escapes | 48% | 2.734 | 1 |
+| utf8-consulta-mais | 47% | 8.134 | 1 |
+| utf8-consulta-reservados | 40% | 2.734 | 1 |
 
-`auditar.cjs` no ZIP instrumenta cópias temporárias em Node e compara suas saídas com as versões originais. As contagens são entradas em laços explícitos. Elas excluem trabalho nativo e não correspondem a instruções internas nem a Compute utilization. Uma contagem zero ainda inclui o custo da tentativa de decodificação.
+`medir.cjs` soma entradas em laços JavaScript de caminho e consulta e callbacks por nome e valor. As chamadas auxiliares são contadas à parte. A auditoria executa as duas versões com e sem instrumentação e exige saídas idênticas. Essas contagens excluem as instruções de cada corpo, o trabalho nativo, alocações e coleta de lixo. Elas não medem a redução de tempo ou de Compute utilization na AWS.
 
-O principal risco observado é a consulta com 8.100 sinais +. A codificação intermediária produz 24.300 caracteres antes da restauração dos sinais. A URL pública de teste tem 8.138 bytes. Os fragmentos temporários também consomem memória. Escapes preservados exigem verificações hexadecimais. Muitos nomes ou valores multiplicam as chamadas ao codificador, mesmo com poucos escapes. A serialização homologada foi mantida para medir esse risco separadamente em DEVELOPMENT.
+1. **Muitos campos.** Antes, cada chave acionava um callback, cada valor outro callback e cada componente uma função de codificação. Valores simples ainda criavam um array temporário. Agora há iteração direta sobre chaves próprias e um segundo laço apenas em multiValue. O prefixo do grupo é reutilizado. A ordem interna e os valores vazios permanecem intactos.
+2. **Consultas densas.** Antes, o laço examinava cada sinal percentual emitido por encodeURIComponent, inclusive os criados para caracteres reservados e Unicode. Agora cada nome e valor é codificado separadamente antes de juntar os pares. O tratamento de escapes é feito uma vez na consulta inteira. A ordem é importante. Primeiro split/join restaura + a partir de %2B, enquanto um %2B recebido continua protegido como %252B.
+3. **Percentuais.** Se houver %25, os fragmentos são reunidos temporariamente com o prefixo de escape JSON `\u00`. Como os componentes já estão codificados, aspas, controles e barras invertidas literais não entram nessa string. Cada prefixo exige exatamente dois dígitos hexadecimais, inclusive para %FF. Os separadores = e & impedem que uma validação atravesse campos. JSON.parse valida a sintaxe em lote e seu resultado é descartado. Somente SyntaxError aciona a inspeção dos fragmentos para manter %25 nos percentuais malformados. Nenhum byte decodificado entra em Location.
+4. **Caminhos.** Uma única classe de caracteres ES5.1, sem quantificadores, captura, flag global ou chamada em laço, busca controles ASCII, DEL e barra invertida na cópia de inspeção. Substitui até 32 buscas de controles e duas de DEL e barra invertida. A validação de travessia, de barras duplicadas e codificadas e a política UTF-8 estrita do PR #44 permanecem. A consulta continua aceitando %FF, enquanto URIError no caminho devolve a requisição intacta antes de serializar.
 
-### Limites e compatibilidade
+O módulo nativo querystring exigiria adaptar os objetos value/multiValue. Seu escape padrão não garante a preservação textual de + e %HH. Em uma comparação ilustrativa em Node, stringify de tag com a+b e %FF produziu a%2Bb e %25FF. A implementação da AWS ainda precisaria de homologação própria. Optou-se pelas operações ES5.1 sem imports, dependências ou nova infraestrutura.
 
-- **Tempo** — Compute utilization representa a fração percentual do tempo permitido para execução. Apenas TestFunction e as métricas da AWS medem essa utilização.
-- **Instruções** — o runtime pode interromper a execução abaixo de 100% de utilização. Não inferir uma cota de instruções pela duração de um teste Node. Verificar também erros de regex e saída vazia.
-- **Memória** — a função dispõe de 2 MB e o código tem cota própria de 10 KB. Tamanho da saída, cópias e fragmentos intermediários influenciam a memória de execução.
-- **URL** — o máximo documentado é 8.192 bytes. As novas URLs de teste chegam a 8.191 bytes incluindo esquema, host, caminho e consulta. `Buffer.byteLength` mede bytes UTF-8 em Node. Uma letra á ocupa uma unidade de string JavaScript, dois bytes UTF-8 ou seis caracteres em %C3%A1. O tamanho do evento JSON é verificado separadamente.
+### Complexidade, limites e medições
+
+O processamento permanece linear no tamanho do caminho, dos campos e da saída expandida pelo número de ocorrências de cada nome. A memória auxiliar também é linear. O caminho comum usa operações nativas em lote. A consulta malformada pode voltar a percorrer todos os percentuais protegidos, mesmo com um único erro no fim. Nos novos casos com 2.700 percentuais crus e com escape inválido final, houve respectivamente 2.701 e 2.692 iterações totais. A expansão intermediária de 8.100 sinais + para 24.300 caracteres, os arrays do split e a string de inspeção JSON também têm custo. A classe de caracteres é simples, mas depende do motor de regex da AWS. Medir todos esses casos antes de aprovar.
+
+- **Tempo e instruções.** Compute utilization é o percentual do orçamento de tempo. O runtime pode esgotar o limite de instruções com tempo restante. A quantidade de laços locais não inclui o custo interno de indexOf, regex, split, join, JSON.parse ou codificação. Nenhum percentual novo foi estimado a partir do Node.
+- **Memória e código.** As cotas são 2 MB de memória e 10 KB de código. A memória real depende das representações internas do runtime. O tamanho do arquivo não determina o pico de memória.
+- **URLs.** O teto de 8.192 bytes é distinto do comprimento UTF-16 em JavaScript e do tamanho do JSON de TestFunction. A reconstrução conservadora considera esquema, host, URI e consulta serializada. No ZIP, `resultados/urls-e-aws-v4.csv` também mostra a estimativa ASCII após escape de Unicode. O maior JSON tem 8.999 bytes e a maior URL estimada tem 8.191. Por exemplo, unicode-longo tem 1.589 unidades UTF-16, 2.629 bytes em UTF-8 e 6.789 bytes na representação percentual.
+- **Realismo dos eventos.** Os sete casos reprovados cabem numericamente na cota. Muitos nomes e valores são plausíveis. Um & literal no valor exigiria %26 na URL. Caracteres Unicode podem chegar já escapados. Host duplicado, controles crus, escapes malformados, travessia e bytes fora de UTF-8 podem ser rejeitados ou normalizados antes do handler. A reconstrução não recupera a URL original de um evento estruturado. Preservamos todos os casos sintéticos para aferir segurança e limites, sem tratá-los como evidência HTTP ponta a ponta.
+- **Variação temporal.** Os diagnósticos anteriores registraram apex-desconhecida de 7% para 68%, apex-filantropia-barra de 6% para 57%, apex-html de 6% para 64%, apex-raiz de 7% para 55% e www-head de 8% para 60%. Os quatro primeiros ignoram o processamento de www. A amostra única por cenário, em datas distintas, não isola variação do ambiente, inicialização, entradas, custo nativo ou efeito da revisão. Repetir com revisão fixa, conservar os extremos e não atribuir ganhos aos caminhos que não mudaram.
+
+Se o orçamento real continuar incompatível com o contrato, separar a decisão de domínio canônico da reescrita estática é uma opção para revisão humana. Um redirecionador que receba a consulta bruta poderia evitar a reconstrução, mas exigiria avaliar custos, TLS, cache, origem e equivalência de segurança. Não houve mudança de arquitetura, limites artificiais ou flexibilização do contrato.
+
+## Histórico da política UTF-8
+
+O PR #43 esgotou instruções ao tratar 2.700 escapes %FF no caminho. O PR #44 retirou a varredura alternativa em caso de URIError. Somente bytes-fora-utf8 e escapes-literais mudaram de 301 para requisição intacta naquela revisão. O pacote mantém as 133 expectativas históricas v3 e as 160 vigentes v4 em `anterior/resultados/`. A otimização atual preserva integralmente a v4, inclusive a distinção entre caminho e consulta. O comportamento de redirecionamento não autoriza nem bloqueia acesso ao S3.
 
 ## Histórico do segundo ajuste
 
-O pacote de 17/12/2026 do [PR #42](https://github.com/pedrocordova82/ospapas-site/pull/42) registrou 86/87 aprovações. Em `caminho-extenso`, uma travessia ao fim de 7.008 bytes causou limite de instruções com 18% de utilização. O PR #43 substituiu a varredura por caractere por buscas nativas. A terceira homologação interrompeu antes de repetir esse cenário. Ele continua prioritário.
+O pacote de 17/12/2026 do [PR #42](https://github.com/pedrocordova82/ospapas-site/pull/42) registrou 86/87 aprovações. Em `caminho-extenso`, uma travessia ao fim de 7.008 bytes causou limite de instruções com 18% de utilização. O PR #43 substituiu a varredura por caractere por buscas nativas. Esse cenário passou no diagnóstico consolidado do PR #44 e continua prioritário.
 
 ## Histórico de regressões no runtime cloudfront-js-2.0
 
@@ -72,7 +68,7 @@ O pacote de evidências `02A02-regressoes-codex.zip` contém os dois eventos, re
 - **www-parametros** houve um falso negativo com 14% de utilização. A AWS retornou 301 para `https://mcospapas.com.br/filantropia?tag=papas&tag=&tag=bras%C3%ADlia&utm_medium=social&busca=a+b%2Bc%26d%3De&origem=instagram`. O esperado colocava `origem` no início. O comparador local agora compara o destino exato e um mapa de nomes crus para listas ordenadas de valores crus, sem decodificar nem ordenar a saída da função. Os testes negativos cobrem perda, duplicação, troca de valores, escapes e destino. O comparador externo v2 foi ajustado na segunda homologação.
 - **64-parametros** houve erro real com 28% de utilização, `FunctionOutput` igual a `{}` e `RangeError: Regex execute instruction limit exceeded`. O evento tem 64 nomes distintos e 64 valores. A versão antiga executava um replace global por nome e valor, totalizando 128 chamadas além das regex do caminho. O erro não traz a posição da falha. A repetição é a hipótese principal, e o percentual de computação isolado não permite descartar esse limite.
 
-O PR #42 eliminou as regex e preservou a ordem dos valores repetidos. Após `encodeURIComponent`, uma varredura com `indexOf` avança entre escapes, restaura `%2B` gerado para o sinal literal e desfaz `%25` apenas antes de dois hexadecimais. A serialização permanece idêntica neste ajuste.
+O PR #42 eliminou as regex e preservou a ordem dos valores repetidos. Após `encodeURIComponent`, uma varredura com `indexOf` avança entre escapes, restaura `%2B` gerado para o sinal literal e desfaz `%25` apenas antes de dois hexadecimais.
 
 ## Redirecionamento e reescrita
 
@@ -114,6 +110,7 @@ Execute da raiz do repositório:
 node --test infra/cloudfront/*.test.cjs
 CLOUDFRONT_PR42=/caminho/pacote-v2-extraido \
   CLOUDFRONT_PR43=/caminho/pacote-v3-extraido \
+  CLOUDFRONT_PR44=/caminho/pacote-v4-extraido \
   CLOUDFRONT_EXPORT_MAIN=/caminho/main/web/out \
   CLOUDFRONT_EXPORT_DEV=/caminho/desenvolvimento/web/out \
   node --test infra/cloudfront/*.test.cjs
@@ -124,26 +121,27 @@ O primeiro comando roda as suítes locais e ignora o teste de exportações. O s
 | Validação local | Resultado |
 | --- | --- |
 | Suíte original com exportações | 155 aprovados |
-| Eventos definidos em casos-caminhos.cjs | 46 anteriores e 27 novos aprovados |
+| Eventos definidos em casos-caminhos.cjs | 73 anteriores e 4 novos aprovados |
 | Bytes isolados, exceções e retorno antes da consulta | 3 aprovados |
 | Matriz v2 inalterada | 87 aprovados |
 | Matriz v3 revisada e comparação histórica com PR #43 | 133 aprovados |
 | Diferenciais contra PR #42 e PR #43 | 2 aprovados |
-| Total Node, incluindo cobertura sobreposta | 453 aprovados, zero falhas e zero ignorados |
+| Matriz v4 original e diferencial com PR #44 | 160 eventos e 1 teste com 4.096 combinações aprovados |
+| Total Node, incluindo cobertura sobreposta | 618 aprovados, zero falhas e zero ignorados |
 
-O diferencial do PR #43 confirmou 131 respostas históricas preservadas e duas mudanças autorizadas. Entre os 27 novos eventos, nove são incompatíveis com UTF-8 e antes geravam 301. Das 4.096 combinações determinísticas, 196 também mudaram somente por esse motivo. A validação independente usa `isUtf8` sobre os bytes consecutivos escapados nos testes Node. O teste de bytes isolados considera inválidos os bytes a partir de 128 sem continuação válida. As verificações exigem igualdade dos campos e identidade do objeto encaminhado, inclusive Range, cookies, método e consulta.
+A comparação contra o PR #44 exige igualdade estrita inclusive em Location. Nenhuma divergência nos 160 eventos ou nas 4.096 combinações de nomes, valores, Unicode e escapes. Os quatro casos novos exercitam %FF denso, escape inválido final, percentuais crus e fronteiras entre escapes, separadores e controles. As expectativas adicionais foram escritas a partir do contrato. O ZIP inclui os resultados individuais, o código anterior, os testes e o manifesto.
 
 O build público gerou 529 arquivos. O typecheck e a análise ES5 passaram. A comparação reutilizou a exportação anterior de main. O ESLint teve zero erros e quatro avisos preexistentes. O Next.js informou dois lockfiles. A documentação pública direta da AWS retornou HTTP 403 no ambiente. Foram consultados os capítulos correspondentes no repositório oficial da AWS para formato de evento, recursos JavaScript, restrições, cotas e testes. [Documentação oficial arquivada](https://github.com/awsdocs/amazon-cloudfront-developer-guide/tree/main/doc_source)
 
-## Quarta homologação em DEVELOPMENT e rollback
+## Próxima homologação em DEVELOPMENT e rollback
 
-O arquivo `resultados/prioritarios.json` do ZIP ordena 33 eventos, mantendo os 20 prioritários anteriores. Comece pelos dois eventos alterados, retorno antes da consulta, falhas no fim, Unicode válido no limite e caminho-extenso. Em seguida, priorize as consultas densas, 400 nomes e 500 valores repetidos. Confirme o comportamento de URIError e a preservação da requisição inteira, inclusive para retornos sem Location. O restante da matriz segue obrigatório.
+Usar [TestFunction](https://docs.aws.amazon.com/AmazonCloudFront/latest/DeveloperGuide/test-function.html) somente em uma etapa autorizada. O ZIP contém 58 prioritários (união dos 49 casos de atenção, prioridades anteriores e quatro novos). O plano em `resultados/rodadas.json` prevê três rodadas dos 164 eventos, em ordens diferentes, totalizando 492 chamadas planejadas. A primeira prioriza os sete erros e os picos. Conservar todas as amostras, sem descartar aquecimento, picos, falhas ou novas tentativas.
 
 Somente com autorização separada para a AWS. Preservar a configuração e as associações. Não avançar em caso de divergência inexplicada ou trabalho concorrente.
 
 1. **Antes da primeira alteração na AWS**, obter autorização específica e capturar os bytes exatos da função em LIVE com `get-function --stage LIVE`. Guardar o arquivo fora do código candidato e registrar ETag, SHA-256, runtime e associação. Se o ETag ou hash for diferente do valor relatado, investigar o estado atual antes de prosseguir. Repetir a captura completa para DEVELOPMENT, incluindo seu código anterior em arquivo separado. Registrar a linha de base HTTP e verificar os dois ETags novamente antes de escrever.
 2. Se o código já for idêntico, dispensar a escrita. Caso contrário, carregar os bytes do candidato na função existente, somente em DEVELOPMENT, com o ETag vigente dessa etapa como precondição. Conferir novamente hash, runtime e ETag do candidato armazenado.
-3. Usar os [eventos JSON](events/) no console ou em `TestFunction` com `--stage DEVELOPMENT`, o ETag atual dessa etapa e `--event-object fileb://<arquivo.json>`. Executar a matriz completa do ZIP consolidado com os 133 eventos originais e os 27 novos. Comparar com resultados/esperados.json usando o comparador v2. Começar pelo caminho-extenso e pelos casos densos. Conferir que a AWS trata os escapes conforme o contrato e que o retorno de travessia preserva a requisição inteira. Conferir erros, saída efetiva e Compute utilization de cada evento. Rejeitar erros mesmo abaixo de 50%, avaliar acima de 50% e exigir revisão a partir de 80%. Revalidar LIVE e repetir a linha de base HTTP. Para desfazer somente a atualização em DEVELOPMENT, restaurar seu próprio backup com If-Match após excluir alterações concorrentes e conferir os bytes novamente.
+3. Para cada rodada conferir identidade, integridade, associação e ETags. Executar TestFunction com o ETag testado como If-Match e o JSON intacto. Registrar horário, evento, rodada, ETag, status de API, resposta bruta, erro e Compute utilization. Interromper imediatamente por perda de integridade, autenticação, permissão ou concorrência. Em falha isolada de API, guardar o erro e prosseguir se a integridade estiver assegurada. Registrar erros de execução separadamente de divergências funcionais. Prosseguir após erro de runtime ou qualquer pico de utilização. Comparar com `resultados/esperados.json` pelo comparador v4. Apurar mínimo, máximo e mediana por cenário. Sem três medições válidas, deixar as estatísticas incompletas. Exigir 100% de aprovação e todas as medições até 50%. Qualquer exceção requer revisão humana. Revalidar LIVE e HTTP. Para desfazer somente a atualização em DEVELOPMENT, restaurar seu próprio backup com If-Match após excluir alterações concorrentes e conferir os bytes novamente.
 4. Na etapa 02A.03, após aprovação específica, publicar somente a revisão testada usando o ETag correspondente. Verificar funções e associações, os dois domínios, GET e HEAD, query string, raiz, rotas amigáveis com e sem barra, URLs HTML e rotas inexistentes. Conferir que desconhecidas mantêm a resposta de erro aplicável. Testar um MP4 autorizado com Range e verificar HTTP 206, `Content-Range`, reprodução e cache.
 5. Para rollback autorizado, verificar os ETags e hashes atuais, guardar também a revisão que será substituída e restaurar em DEVELOPMENT a cópia exata da LIVE anterior com a precondição vigente. Reexecutar os testes esperados para a versão anterior. Publicar apenas com nova autorização e o ETag validado. Depois, verificar o hash em LIVE, a associação e o comportamento HTTP, registrando o eventual retorno das limitações anteriores.
 

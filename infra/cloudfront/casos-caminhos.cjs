@@ -100,4 +100,10 @@ scenario("utf8-muitos-valores", "/", true,
   { tag: { value: tags[0], multiValue: tags.map(value => ({ value })) } },
   "?" + tags.map(v => "tag=" + v).join("&"));
 
+// Exercitam a validação em lote e o tratamento de consultas malformadas.
+query("ff-denso", "%FF".repeat(2700), "%FF".repeat(2700));
+query("escape-final", "%2B".repeat(2690) + "%Z", "%2B".repeat(2690) + "%25Z");
+query("percentuais", "%".repeat(2700), "%25".repeat(2700));
+query("fronteiras", "%2B+%252B%ff%2&%00%0D%0A%22%5C", "%2B+%252B%ff%252%26%00%0D%0A%22%5C");
+
 module.exports = cases;

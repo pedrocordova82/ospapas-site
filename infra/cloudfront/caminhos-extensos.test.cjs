@@ -146,3 +146,37 @@ if (pr43) {
   }
   differential("PR #43", reference);
 }
+
+// Contrato v4. A comparação é estrita até na representação textual do Location.
+const pr44 = process.env.CLOUDFRONT_PR44;
+if (pr44) {
+  const source = readFileSync(join(pr44, file), "utf8");
+  assert.equal(createHash("sha256").update(source).digest("hex"),
+    "bf204e4304eff46a35547569ef7735626a317334f93a188914d65bdfea57f79c");
+  const reference = load(source);
+  const historical = readFileSync(join(pr44, "resultados", "esperados.json"));
+  assert.equal(createHash("sha256").update(historical).digest("hex"),
+    "1b4480cd7a7148e68fb71c0ab53e4d2ce70a2ec7e3f6a418b20acae110a683f1");
+  const supplied = JSON.parse(historical);
+  assert.equal(supplied.length, 160);
+  for (const { name, expected } of supplied) {
+    test("pacote v4: " + name, () => {
+      const event = JSON.parse(readFileSync(join(pr44, "events", name + ".json")));
+      assert.deepEqual(structuredClone(reference(structuredClone(event))), expected);
+      check(event, expected);
+    });
+  }
+
+  test("PR #44: 4096 combinações de nomes, valores e escapes em grupos diferentes", () => {
+    const parts = ["", "A", "f", "%", "%2", "%2B", "%aa", "%FF", "%25", "+", "&=", " ", "🏍", '"', "\\", "\r\n"];
+    const event = structuredClone(cases[0].event);
+    event.request.uri = "/a/%C3%A1";
+    for (const a of parts) for (const b of parts) for (const c of parts) {
+      event.request.querystring = {
+        [a + b]: { value: c, multiValue: [{ value: c }, { value: "" }, { value: a + b + c }] },
+        extra: { value: b + a },
+      };
+      check(event, reference(structuredClone(event)));
+    }
+  });
+}

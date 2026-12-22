@@ -19,19 +19,6 @@ var PUBLIC_ROUTES = [
   "/sobre"
 ];
 
-function hexDigit(code) {
-  if (code >= 48 && code <= 57) return code - 48;
-  if (code >= 65 && code <= 70) return code - 55;
-  if (code >= 97 && code <= 102) return code - 87;
-  return -1;
-}
-
-function escapeByte(text, start) {
-  var high = hexDigit(text.charCodeAt(start));
-  var low = hexDigit(text.charCodeAt(start + 1));
-  return high < 0 || low < 0 ? -1 : high * 16 + low;
-}
-
 function isSafeRedirectPath(uri) {
   if (uri.charAt(0) !== "/" || uri.indexOf("//") !== -1 ||
       uri.indexOf(" ") !== -1 || uri.indexOf("?") !== -1 ||
@@ -50,47 +37,55 @@ function isSafeRedirectPath(uri) {
     }
   }
 
-  if (path.indexOf("\\") !== -1 || path.indexOf("\x7f") !== -1) return false;
-  // Número fixo de buscas nativas, independentemente do tamanho do caminho.
-  for (var code = 0; code < 32; code++) {
-    if (path.indexOf(String.fromCharCode(code)) !== -1) return false;
-  }
+  // Uma única classe, sem repetição, captura ou busca global.
+  if (/[\x00-\x1f\x7f\\]/.test(path)) return false;
   // A barra sentinela inclui o último segmento na verificação.
   path += "/";
   return path.indexOf("/./") === -1 && path.indexOf("/../") === -1;
 }
 
-function encodeQueryPart(part) {
-  var encoded = encodeURIComponent(part);
-  var i = encoded.indexOf("%");
-  if (i === -1) return encoded;
-  var chunks = [];
-  var start = 0;
-  // Restaura apenas o "+" e o "%" de escapes já válidos na entrada.
-  for (; i !== -1; i = encoded.indexOf("%", i + 3)) {
-    var token = encoded.slice(i + 1, i + 3);
-    if (token === "2B" || (token === "25" && escapeByte(encoded, i + 3) >= 0)) {
-      chunks.push(encoded.slice(start, i), token === "2B" ? "+" : "%");
-      start = i + 3;
+function restoreQueryEscapes(encoded) {
+  // O "+" literal vira %2B. Um %2B recebido ainda está protegido como %252B.
+  if (encoded.indexOf("%2B") !== -1) encoded = encoded.split("%2B").join("+");
+  if (encoded.indexOf("%25") === -1) return encoded;
+
+  // Após encodeURIComponent não há aspas ou barras invertidas literais.
+  // Valida cada %HH como escape JSON \u00HH, inclusive %FF, sem exigir UTF-8.
+  var fields = encoded.split("%25");
+  try {
+    JSON.parse('"' + fields.join("\\u00") + '"');
+  } catch (error) {
+    if (!(error instanceof SyntaxError)) throw error;
+    // Mantém %25 somente onde faltam dois dígitos hexadecimais.
+    var hex = "0123456789abcdefABCDEF";
+    for (var i = 1; i < fields.length; i++) {
+      var value = fields[i];
+      if (value.length < 2 || hex.indexOf(value.charAt(0)) === -1 ||
+          hex.indexOf(value.charAt(1)) === -1) {
+        fields[i] = "25" + value;
+      }
     }
   }
-  if (!start) return encoded;
-  chunks.push(encoded.slice(start));
-  return chunks.join("");
+  return fields.join("%");
 }
 
 function serializeQuery(querystring) {
+  var keys = Object.keys(querystring);
   var parts = [];
-  Object.keys(querystring).forEach(function (key) {
-    var field = querystring[key];
-    var name = encodeQueryPart(key);
-    // O primeiro valor já está presente em multiValue.
-    var values = field.multiValue || [field];
-    values.forEach(function (item) {
-      parts.push(name + "=" + encodeQueryPart(item.value));
-    });
-  });
-  return parts.length ? "?" + parts.join("&") : "";
+  for (var i = 0; i < keys.length; i++) {
+    var field = querystring[keys[i]];
+    var prefix = encodeURIComponent(keys[i]) + "=";
+    var values = field.multiValue;
+    if (!values) {
+      parts.push(prefix + encodeURIComponent(field.value));
+    } else {
+      // multiValue já contém o primeiro valor.
+      for (var j = 0; j < values.length; j++) {
+        parts.push(prefix + encodeURIComponent(values[j].value));
+      }
+    }
+  }
+  return parts.length ? "?" + restoreQueryEscapes(parts.join("&")) : "";
 }
 
 function handler(event) {
