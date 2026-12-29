@@ -49,28 +49,59 @@ function restoreQueryEscapes(encoded) {
   if (encoded.indexOf("%2B") !== -1) encoded = encoded.split("%2B").join("+");
   if (encoded.indexOf("%25") === -1) return encoded;
 
-  // Após encodeURIComponent não há aspas ou barras invertidas literais.
-  // Valida cada %HH como escape JSON \u00HH, inclusive %FF, sem exigir UTF-8.
   var fields = encoded.split("%25");
+  var first = fields.shift();
+  // Uma sequência só de percentuais após o prefixo já está protegida.
+  if (encoded.length === first.length + 3 * fields.length) return encoded;
+  return first + restorePercentBlock(fields);
+}
+
+function restorePercentBlock(fields) {
   try {
-    JSON.parse('"' + fields.join("\\u00") + '"');
+    // Cada %HH vira um escape JSON \u00HH apenas para validar os dois dígitos.
+    JSON.parse('"\\u00' + fields.join("\\u00") + '"');
+    return "%" + fields.join("%");
   } catch (error) {
     if (!(error instanceof SyntaxError)) throw error;
-    // Mantém %25 somente onde faltam dois dígitos hexadecimais.
-    var hex = "0123456789abcdefABCDEF";
-    for (var i = 1; i < fields.length; i++) {
-      var value = fields[i];
-      if (value.length < 2 || hex.indexOf(value.charAt(0)) === -1 ||
-          hex.indexOf(value.charAt(1)) === -1) {
-        fields[i] = "25" + value;
-      }
+  }
+
+  if (!fields.join("")) return new Array(fields.length + 1).join("%25");
+  // Só subdivide após erro. O tamanho do bloco não limita a consulta.
+  var size = 128;
+  if (fields.length > size) {
+    var blocks = [];
+    for (var i = 0; i < fields.length; i += size) {
+      blocks.push(restorePercentBlock(fields.slice(i, i + size)));
+    }
+    return blocks.join("");
+  }
+
+  var hex = "0123456789abcdefABCDEF";
+  for (var j = 0; j < fields.length; j++) {
+    var value = fields[j];
+    if (value.length < 2 || hex.indexOf(value.charAt(0)) === -1 ||
+        hex.indexOf(value.charAt(1)) === -1) {
+      fields[j] = "25" + value;
     }
   }
-  return fields.join("%");
+  return "%" + fields.join("%");
 }
 
 function serializeQuery(querystring) {
   var keys = Object.keys(querystring);
+  if (keys.length > 1) {
+    // Só aceita o formato plano {"nome":{"value":"texto"},...}, sem escapes
+    // de JSON. Os dois controles nunca aparecem crus em JSON.stringify.
+    var json = JSON.stringify(querystring);
+    if (json.indexOf("\\") === -1 && json.slice(-3) === '"}}') {
+      var pairs = json.slice(2, -3).split('"},"');
+      var flat = pairs.join("\x01").split('":{"value":"').join("\x00");
+      if (pairs.length === keys.length && flat.indexOf('"') === -1) {
+        var encoded = encodeURIComponent(flat).split("%00").join("=").split("%01").join("&");
+        return "?" + restoreQueryEscapes(encoded);
+      }
+    }
+  }
   var parts = [];
   for (var i = 0; i < keys.length; i++) {
     var field = querystring[keys[i]];
@@ -80,6 +111,16 @@ function serializeQuery(querystring) {
       parts.push(prefix + encodeURIComponent(field.value));
     } else {
       // multiValue já contém o primeiro valor.
+      // Insere o prefixo já codificado entre os valores do mesmo grupo.
+      var list = JSON.stringify(values);
+      if (list.indexOf('[{"value":"') === 0 && list.slice(-3) === '"}]' && list.indexOf("\\") === -1) {
+        var items = list.slice(11, -3).split('"},{"value":"');
+        var joined = items.join("\x00");
+        if (items.length === values.length && joined.indexOf('"') === -1) {
+          parts.push(prefix + encodeURIComponent(joined).split("%00").join("&" + prefix));
+          continue;
+        }
+      }
       for (var j = 0; j < values.length; j++) {
         parts.push(prefix + encodeURIComponent(values[j].value));
       }
