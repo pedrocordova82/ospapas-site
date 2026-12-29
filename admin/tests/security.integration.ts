@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { execFile, spawn, type ChildProcess } from 'node:child_process'
 import { randomBytes, randomUUID } from 'node:crypto'
 import { once } from 'node:events'
-import { mkdtemp, readFile, rm } from 'node:fs/promises'
+import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
@@ -19,6 +19,7 @@ import { getPayload, type Payload } from 'payload'
 import sharp from 'sharp'
 import config from '../src/payload.config.ts'
 import { mediaPool } from '../src/media/model.ts'
+import { markUpload } from '../src/media/quotas.ts'
 import { closeStorage, storage } from '../src/media/storage.ts'
 import { workOnce } from '../src/media/worker.ts'
 import { fileKey, hash, jsonBytes } from '../src/publication/contract.ts'
@@ -61,9 +62,12 @@ let cover: { id: number; uuid: string }
 let agenda: Doc
 let recovery: Awaited<ReturnType<typeof backup>>
 let archivedRelease: string
+let capturedIncident: string
 let lateIncident: string
 let quotaBackup: object
 let reservedForBackup: number
+let preservedMedia: object
+let unresolvedForBackup: { id: number; tentativa: string }
 
 async function readyAsset(tipo: 'imagem' | 'video', bytes: Buffer, operator = regional) {
   const asset = await json<{ id: number; uuid: string }>(api('midias/reserva', operator, 'POST', {
@@ -473,6 +477,20 @@ async function captureBackup() {
   }
 }
 
+const mediaRecoveryState = (eventID: number) => `SELECT json_build_object(
+  'galeria', (SELECT json_agg(json_build_object('id',g.id,'ordem',g._order,'midia',g.midia_id,
+    'poster',g.poster_id,'alt',g.alt_no_uso,'uso',u.id,'autorizacao',a.autorizacao,'estado',a.estado) ORDER BY g._order)
+    FROM eventos_galeria g JOIN midias_uso_atual u ON u.entidade='eventos' AND u.registro=g._parent_id AND u.item=g.id
+    CROSS JOIN LATERAL public.poc_estado_uso_midia(u.id,'site_institucional') a WHERE g._parent_id=${eventID}),
+  'reaproveitamentos', (SELECT json_agg(json_build_object('nacional',r.nacional_id,'regional',r.regional_id,
+    'versao_nacional',r.versao_nacional,'versao_regional',r.versao_regional,'arquivada',a.arquivada,
+    'original_compartilhado',n.objeto_id=o.objeto_id) ORDER BY r.nacional_id)
+    FROM midias_reaproveitamentos r JOIN midias nmid ON nmid.id=r.nacional_id JOIN midias omid ON omid.id=r.regional_id
+    JOIN midias_objetos_vinculos n ON n.chave_logica=nmid.origem
+    JOIN midias_objetos_vinculos o ON o.chave_logica=omid.origem
+    JOIN midias_arquivamentos a ON a.midia_id=r.nacional_id)
+)`
+
 test('Backup real guarda banco comprimido, registros e objetos referenciados com autenticação criptográfica', async () => {
   await publishUnit()
   archivedRelease = (await publicManifest()).ativa.id
@@ -481,13 +499,52 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     { membro: member.id, alt: 'Retrato nacional do ensaio de backup' }), 201)
   const pool = mediaPool(payload)
   const { rows: [origin] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [cover.id])
+  const { rows: [copy] } = await pool.query<{ uuid: string }>('SELECT uuid FROM midias WHERE id=$1', [national.id])
+  await write(`diretoria/${director.id}`, general, { capaMidia: national.id }, 'PATCH')
+  await expect(await api(`midias/${copy.uuid}/arquivar`, general, 'POST'), 200)
+  const eventPath = `eventos/${event.id}`
+  const current = await json<Doc>(api(eventPath, regional), 200)
+  await expect(await api(eventPath, regional, 'PATCH', { galeria: [
+    { midia: Number(event.videoMidia), poster: cover.id }, { midia: cover.id, altNoUso: 'Foto azul na galeria' },
+  ] }, { 'If-Match': JSON.stringify(current.revisaoGaleria) }), 200)
+  const { rows: gallery } = await pool.query<{ id: string; midia_id: number; uuid: string }>(`
+    SELECT u.id,u.midia_id,m.uuid FROM midias_uso_atual u JOIN midias m ON m.id=u.midia_id
+    JOIN eventos_galeria g ON g.id=u.item AND g._parent_id=u.registro
+    WHERE u.entidade='eventos' AND u.registro=$1 ORDER BY g._order
+  `, [event.id])
+  assert.deepEqual(gallery.map(use => use.midia_id), [Number(event.videoMidia), cover.id])
+  for (const use of gallery) {
+    await expect(await api(`midias/${use.uuid}/utilizacoes/${use.id}/autorizar`, regional, 'POST', { finalidade: 'site_institucional' }), 201)
+  }
+  const { rows: [mediaState] } = await pool.query<{ json_build_object: {
+    galeria: { autorizacao: string; estado: string }[]; reaproveitamentos: { arquivada: boolean; original_compartilhado: boolean }[]
+  } }>(mediaRecoveryState(event.id))
+  assert.equal(mediaState.json_build_object.galeria.length, 2)
+  assert.ok(mediaState.json_build_object.galeria.every(use => use.autorizacao && use.estado === 'vigente'))
+  assert.equal(mediaState.json_build_object.reaproveitamentos.length, 1)
+  assert.ok(mediaState.json_build_object.reaproveitamentos[0].arquivada && mediaState.json_build_object.reaproveitamentos[0].original_compartilhado)
+  preservedMedia = mediaState.json_build_object
   const pinned = await mediaIdentity(pool, origin.otimizado)
   assert.ok(pinned)
   const independent = await readyAsset('imagem', await sharp({
     create: { width: 57, height: 43, channels: 3, background: 'coral' },
   }).png().toBuffer())
-  const { rows: [independentRow] } = await pool.query<{ otimizado: string }>('SELECT otimizado FROM midias WHERE id=$1', [independent.id])
+  const { rows: [independentRow] } = await pool.query<{ otimizado: string; miniatura: string }>(
+    'SELECT otimizado,miniatura FROM midias WHERE id=$1', [independent.id])
   const privateStore = storage()
+  const thumbnail = await mediaIdentity(pool, independentRow.miniatura)
+  assert.ok(thumbnail)
+  capturedIncident = thumbnail.id
+  const thumbnailMarker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: thumbnail.chave }))
+  assert.ok(thumbnailMarker.VersionId)
+  try {
+    await expect(await api(`midias/${independent.uuid}/arquivo/miniatura`, regional), 404)
+    assert.equal((await mediaIdentity(pool, independentRow.miniatura)).incidente, true)
+  } finally {
+    await privateStore.client.send(new DeleteObjectCommand({
+      Bucket: privateStore.bucket, Key: thumbnail.chave, VersionId: thumbnailMarker.VersionId,
+    }))
+  }
   const { cotas } = await json<{ cotas: { revisao: string } }>(api('configuracoes', general), 200)
   const { rows: allocated } = await pool.query<{ regional: number | null; bytes: number }>(`
     SELECT regional_id AS regional,sum(tamanho)::integer AS bytes FROM midias_cota_exp WHERE reservada OR utilizada GROUP BY regional_id
@@ -501,11 +558,40 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     arquivo: 'reserva-backup.png', tipo: 'imagem', tamanho: 256,
   }), 201)
   reservedForBackup = reserve.id
+  const unresolved = await json<{ id: number }>(api('midias/reserva', general, 'POST', {
+    arquivo: 'envio-inconclusivo.png', tipo: 'imagem', tamanho: 128,
+  }), 201)
+  unresolvedForBackup = { id: unresolved.id, tentativa: randomUUID() }
   const marker = await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave }))
   assert.ok(marker.VersionId)
+  const writer = await pool.connect()
+  let capture: ReturnType<typeof captureBackup> | undefined
   try {
-    recovery = await captureBackup()
+    await writer.query('BEGIN')
+    const { rows: [{ pid }] } = await writer.query<{ pid: number }>('SELECT pg_backend_pid() AS pid')
+    const { rows: [asset] } = await writer.query<{ operador: number }>(
+      "UPDATE midias SET fase='recebendo' WHERE id=$1 RETURNING operador", [unresolved.id])
+    assert.equal(await markUpload(writer, asset.operador, unresolved.id, unresolvedForBackup.tentativa, 'iniciar'), true)
+    await writer.query("UPDATE midias SET fase='falhou',expira=clock_timestamp() WHERE id=$1", [unresolved.id])
+    capture = captureBackup()
+    void capture.catch(() => undefined)
+    const deadline = performance.now() + 5000
+    let waiting = false
+    do {
+      const { rows: [barrier] } = await pool.query<{ waiting: boolean }>(`SELECT EXISTS (
+        SELECT FROM pg_locks WHERE locktype='advisory' AND classid=0 AND objid=502011
+          AND NOT granted AND $1::integer=ANY(pg_blocking_pids(pid))
+      ) AS waiting`, [pid])
+      waiting = barrier.waiting
+      if (!waiting) await delay(25)
+    } while (!waiting && performance.now() < deadline)
+    assert.equal(waiting, true, 'O backup deve aguardar o compromisso de capacidade.')
+    await writer.query('COMMIT')
+    recovery = await capture
   } finally {
+    await writer.query('ROLLBACK')
+    writer.release()
+    await capture?.catch(() => undefined)
     await privateStore.client.send(new DeleteObjectCommand({ Bucket: privateStore.bucket, Key: pinned.chave, VersionId: marker.VersionId }))
   }
   assert.ok(recovery.dumpBytes > 0 && recovery.objects >= 16)
@@ -517,13 +603,21 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
   await expect(await api(`midias/${independent.uuid}/arquivo/otimizado`, regional), 404)
   assert.equal((await mediaIdentity(pool, independentRow.otimizado)).incidente, true)
   const recoveryStore = new RecoveryStorage('dev')
+  const dumpDir = await mkdtemp(join(tmpdir(), 'ospapas-backup-incidentes-'))
   try {
     const ciphertext = await recoveryStore.client.send(new GetObjectCommand({
       Bucket: recoveryStore.bucket, Key: `sets/${recovery.id}/database`,
     }))
     const bytes = Buffer.from(await ciphertext.Body!.transformToByteArray())
     assert.notEqual(bytes.subarray(0, 5).toString(), 'PGDMP')
-    assert.equal((await recoveryStore.get(`sets/${recovery.id}/database`)).subarray(0, 5).toString(), 'PGDMP')
+    const dump = await recoveryStore.get(`sets/${recovery.id}/database`)
+    assert.equal(dump.subarray(0, 5).toString(), 'PGDMP')
+    const dumpPath = join(dumpDir, 'snapshot.dump')
+    await writeFile(dumpPath, dump, { mode: 0o600 })
+    const pg = await postgres(source, dumpDir)
+    const incidents = await pg('pg_restore', ['-a', '-n', 'public', '-t', 'midias_objetos_incidentes', '-f', '-', dumpPath])
+    assert.ok(incidents.includes(capturedIncident))
+    assert.ok(!incidents.includes(lateIncident))
     const catalog = JSON.parse((await recoveryStore.get(`sets/${recovery.id}/catalog`)).toString())
     const entries = catalog.objects.filter((item: { physical?: { id: string } }) => item.physical?.id === pinned.id)
     assert.equal(entries.length, 1)
@@ -535,6 +629,7 @@ test('Backup real guarda banco comprimido, registros e objetos referenciados com
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_autorizacoes')).rows.length, 0)
   } finally {
     recoveryStore.close()
+    await rm(dumpDir, { recursive: true, force: true })
   }
   console.info('MEDICAO_BACKUP', JSON.stringify({ ...recovery, id: undefined }))
 })
@@ -661,9 +756,21 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     )`))
     assert.ok(restored.users === 2 && restored.units === 3 && restored.members === 2 &&
       restored.versions >= 1 && restored.media === 6 && restored.mediaVersions === 6 && restored.audit >= 2 && restored.published === 1)
-    assert.deepEqual(result.cotas, { revisao: '2', regime: 'distribuido', validacao: 'consistente' })
+    assert.deepEqual(result.cotas, { revisao: '2', regime: 'distribuido', validacao: 'revisao_obrigatoria' })
     assert.deepEqual(JSON.parse(await query(runSQL, 'SELECT poc_politica_cotas_json()')), quotaBackup)
+    assert.equal(await query(runSQL, `WITH uso AS (
+      SELECT regional_id,sum(tamanho) AS bytes FROM midias_cota_exp WHERE reservada OR utilizada GROUP BY regional_id
+    ) SELECT coalesce(sum(uso.bytes),0)<=p.global AND NOT EXISTS (
+      SELECT FROM uso u LEFT JOIN midias_cotas_unidades c ON c.unidade=u.regional_id
+      WHERE u.bytes>CASE WHEN u.regional_id IS NULL THEN p.nacional ELSE coalesce(c.bytes,0) END
+    ) FROM midias_politica_cotas p LEFT JOIN uso ON true GROUP BY p.id`), 't')
     assert.equal(await query(runSQL, `SELECT tamanho FROM midias WHERE id=${reservedForBackup} AND fase='reservada' AND digest IS NULL`), '256')
+    assert.deepEqual(JSON.parse(await query(runSQL, mediaRecoveryState(event.id))), preservedMedia)
+    assert.deepEqual(JSON.parse(await query(runSQL, `SELECT json_build_object('tamanho',c.tamanho,'tentativa',e.tentativa,
+      'reservada',c.reservada,'utilizada',c.utilizada,'inconclusa',c.inconclusa)
+      FROM midias_cota_exp c JOIN midias_envios_cota e ON e.midia_id=c.id WHERE c.id=${unresolvedForBackup.id}`)),
+    { tamanho: 128, tentativa: unresolvedForBackup.tentativa, reservada: true, utilizada: false, inconclusa: true })
+    assert.equal(await query(runSQL, 'SELECT public.poc_fronteira_objeto_midia()'), 'f')
     assert.ok(Number(await query(runSQL, 'SELECT count(*) FROM midias_autorizacoes')) >= 2)
     assert.equal((await mediaPool(payload).query('SELECT * FROM midias_revogacoes_evidencias')).rows.length, 0)
     const recoveredUse = JSON.parse(await query(runSQL, `
@@ -678,6 +785,7 @@ test('Restauração real preserva rascunhos, trilha e objetos, bloqueia sessões
     assert.equal(recoveredAuthor, String(auditResume.responsavel))
     assert.equal(restored.locked, true)
     assert.equal(result.reconciliacaoIncidentes, 'revisao_obrigatoria')
+    assert.equal(await query(runSQL, `SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id='${capturedIncident}'`), '1')
     assert.equal(await query(runSQL, `SELECT count(*) FROM midias_objetos_incidentes WHERE objeto_id='${lateIncident}'`), '1')
     assert.equal(restored.sessions, 0)
     assert.ok(restored.jobs >= 1)

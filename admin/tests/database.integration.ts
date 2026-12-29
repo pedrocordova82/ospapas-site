@@ -711,7 +711,9 @@ test('cotas serializam expiração, conversão e alterações de política', asy
   const run = await postgres(migrator, await mkdtemp(join(dir, 'serial-cotas-')))
   await query(run, `
     INSERT INTO users(id,email,perfil,ativo) VALUES (701,'concorrencia@example.invalid','geral',true);
-    INSERT INTO regionais(id,nome,slug,tipo,ativo,pagina_propria) VALUES (701,'Regional fictícia','cotas-concorrentes','regional',true,true);
+    INSERT INTO regionais(id,nome,slug,tipo,ativo,pagina_propria) VALUES
+      (701,'Regional fictícia','cotas-concorrentes','regional',true,true),
+      (702,'Regional sem consumo','cotas-teto-global','regional',true,true);
   `)
   const a = await pool.connect()
   const b = await pool.connect()
@@ -775,6 +777,15 @@ test('cotas serializam expiração, conversão e alterações de política', asy
   const transactions = [a, b]
   try {
     await Promise.all(transactions.map(client => client.query("SET statement_timeout='15s'")))
+    const bytesPerScope = 256 * 1024 * 1024
+    const shared = [await reserve(a, null, bytesPerScope), await reserve(b, 701, bytesPerScope)]
+    await assert.rejects(reserve(b, 702, 1), { code: 'P0409' })
+    const { rows: committed } = await pool.query(`
+      SELECT regional_id,sum(tamanho)::int AS bytes FROM midias_cota_exp
+      WHERE reservada OR utilizada GROUP BY regional_id ORDER BY regional_id NULLS FIRST
+    `)
+    assert.deepEqual(committed, [{ regional_id: null, bytes: bytesPerScope }, { regional_id: 701, bytes: bytesPerScope }])
+    await pool.query("UPDATE midias SET fase='falhou' WHERE id=ANY($1::int[])", [shared.map(asset => asset.id)])
     await a.query('BEGIN')
     assert.equal((await policy(a, '1', quota)).revisao, '2')
     await a.query('COMMIT')
