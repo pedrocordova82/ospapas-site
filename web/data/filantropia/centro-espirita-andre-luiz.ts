@@ -1,4 +1,6 @@
 const centroEspiritaAndreLuizBasePath = "/images/filantropia/centro-espirita-andre-luiz-2026";
+const centroEspiritaAndreLuizVideoBaseUrl =
+  "https://mcospapas.com.br/media-publica/brasilia/filantropia/centro-espirita-andre-luiz-2026";
 
 export const centroEspiritaAndreLuiz = {
   id: "centro-espirita-andre-luiz-2026",
@@ -23,12 +25,12 @@ export const centroEspiritaAndreLuiz = {
       label: "vídeo da doação ao lado do veículo",
     },
     {
-      src: `${centroEspiritaAndreLuizBasePath}/video-03.mp4`,
+      src: `${centroEspiritaAndreLuizVideoBaseUrl}/video-03-v1.mp4`,
       poster: `${centroEspiritaAndreLuizBasePath}/poster-video-03.jpg`,
       label: "vídeo dos alimentos reunidos para doação",
     },
     {
-      src: `${centroEspiritaAndreLuizBasePath}/video-05.mp4`,
+      src: `${centroEspiritaAndreLuizVideoBaseUrl}/video-05-v1.mp4`,
       poster: `${centroEspiritaAndreLuizBasePath}/poster-video-05.jpg`,
       label: "vídeo da apresentação completa de duas participantes",
     },

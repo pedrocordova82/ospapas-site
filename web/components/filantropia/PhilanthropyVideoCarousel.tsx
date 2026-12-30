@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useRef, useState } from "react";
+import GalleryVideo from "@/components/ui/GalleryVideo";
 
 type PhilanthropyVideoCarouselProps = {
   actionTitle: string;
@@ -203,19 +204,12 @@ export function PhilanthropyVideoCarousel({
             className="flex h-[82vh] w-[calc(100vw-5rem)] max-w-md items-center justify-center"
             onClick={(event) => event.stopPropagation()}
           >
-            <video
+            <GalleryVideo
               key={videos[selectedIndex].src}
-              controls
-              controlsList="nodownload"
-              playsInline
-              preload="metadata"
-              aria-label={`Reprodução de ${videos[selectedIndex].label ?? `vídeo ${selectedIndex + 1}`} da ação ${actionTitle}`}
-              className="max-h-full max-w-full rounded-lg border border-white/10 bg-black object-contain shadow-2xl shadow-black/60"
-              {...(videos[selectedIndex].poster ? { poster: videos[selectedIndex].poster } : {})}
-            >
-              <source src={videos[selectedIndex].src} type="video/mp4" />
-              Seu navegador não oferece suporte à reprodução deste vídeo.
-            </video>
+              src={videos[selectedIndex].src}
+              poster={videos[selectedIndex].poster}
+              label={`Reprodução de ${videos[selectedIndex].label ?? `vídeo ${selectedIndex + 1}`} da ação ${actionTitle}`}
+            />
           </div>
 
           <p className="absolute bottom-4 rounded-full border border-white/15 bg-black/60 px-3 py-1 text-sm text-white sm:bottom-6">

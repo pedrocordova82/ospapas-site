@@ -6,12 +6,18 @@ O workflow de produção roda em push para `main`. Configura Node.js 24, instala
 
 A chave exata `media-publica` e o prefixo `media-publica/` são reservados para mídias públicas carregadas diretamente no S3 por uma identidade autorizada para essa operação. Originais privados, evidências, backups e mídias administrativas usam seus próprios fluxos de armazenamento. O portal administrativo tem um ciclo independente e a compatibilidade futura depende da revisão da arquitetura e das permissões de cada ambiente. [Arquitetura administrativa](ADMIN_ARCHITECTURE.md)
 
-Caminhos planejados para a etapa futura, todos ainda pendentes de criação.
+## Vídeos Full HD da etapa 03.04
+
+Os quatro MP4 já enviados ao S3 somam 673,2 MB. As galerias usam URLs absolutas em `https://mcospapas.com.br/` para acessar o CloudFront também em desenvolvimento e homologação. A publicação da alteração no site depende de revisão, integração e deploy.
 
 - `media-publica/brasilia/eventos/posse-diretoria-2026-12-05/video-01-v1.mp4`
 - `media-publica/brasilia/eventos/posse-diretoria-2026-12-05/video-02-v1.mp4`
 - `media-publica/brasilia/filantropia/centro-espirita-andre-luiz-2026/video-03-v1.mp4`
 - `media-publica/brasilia/filantropia/centro-espirita-andre-luiz-2026/video-05-v1.mp4`
+
+A galeria da posse usa os vídeos 01 e 02. A página de Filantropia e a galeria da Regional Brasília compartilham os vídeos 03 e 05 do Centro Espírita André Luiz. Os pôsteres continuam locais. O modal exibe apenas o vídeo selecionado, com `preload="none"` para os quatro MP4 e sem reprodução automática. A troca de item ou o fechamento interrompe a reprodução.
+
+A exportação estática contém apenas as URLs dos novos vídeos. Os MP4 anteriores permanecem em `web/public/images/` para permitir a reversão das referências.
 
 ## Proteções do deploy
 
@@ -82,5 +88,3 @@ Para uploads definitivos, usar a identidade autorizada e uma chave nova por vers
 Os quatro comandos S3 foram testados com AWS CLI 1.46.3 e Moto 5.2.7 em loopback, com credenciais sintéticas. O teste conferiu inventário, bytes, cabeçalhos, ETags, metadados e tags antes e depois, inclusive com entradas locais conflitantes. A distribuição da AWS CLI do runner, as políticas IAM e o comportamento real de origem, cache, Range e retenção precisam da homologação descrita acima.
 
 A alteração tem custo incremental de infraestrutura previsto de **R$ 0,00**. O teto de **R$ 50,00 mensais** é global. Antes dos uploads, estimar e acompanhar armazenamento de versões e objetos de teste, volume de reprodução, solicitações Range, transferência, cache e recarga da origem após invalidações. Considerar franquias, câmbio, tributos e os demais serviços no cálculo. [Estimativa administrativa](ADMIN_COST_ESTIMATE.md)
-
-A conversão Full HD, a conferência audiovisual da ordem da posse, o upload dos quatro MP4 e a integração das URLs ficam para a Correção 03.
