@@ -146,3 +146,69 @@ if (pr43) {
   }
   differential("PR #43", reference);
 }
+
+// Contratos v4 e v5. Exige até a representação textual do Location.
+function comparePackage(version, directory, script, codeHash, expectedHash, count) {
+  if (!directory) return;
+  const source = readFileSync(join(directory, script), "utf8");
+  assert.equal(createHash("sha256").update(source).digest("hex"), codeHash);
+  const reference = load(source);
+  const historical = readFileSync(join(directory, "resultados", "esperados.json"));
+  assert.equal(createHash("sha256").update(historical).digest("hex"), expectedHash);
+  const supplied = JSON.parse(historical);
+  assert.equal(supplied.length, count);
+  for (const { name, expected } of supplied) {
+    test("pacote v" + version + ": " + name, () => {
+      const event = JSON.parse(readFileSync(join(directory, "events", name + ".json")));
+      assert.deepEqual(structuredClone(reference(structuredClone(event))), expected);
+      check(event, expected);
+    });
+  }
+  return reference;
+}
+
+const pr44 = comparePackage(4, process.env.CLOUDFRONT_PR44, file,
+  "bf204e4304eff46a35547569ef7735626a317334f93a188914d65bdfea57f79c",
+  "1b4480cd7a7148e68fb71c0ab53e4d2ce70a2ec7e3f6a418b20acae110a683f1", 160);
+const pr45 = comparePackage(5, process.env.CLOUDFRONT_PR45, "codigo/pr45.js",
+  "8220b9c96ab00dca81a03b4bc4a46a4c01c4383447b9d14fdbf91f45be990414",
+  "4e97d910798af57734eec7c1f36878b18c830aa59958451c8126a7b5635a64c3", 164);
+
+for (const [pr, reference] of [[44, pr44], [45, pr45]]) {
+  if (!reference) continue;
+  test("PR #" + pr + ": 4096 combinações de nomes, valores e escapes em grupos diferentes", () => {
+    const parts = ["", "A", "f", "%", "%2", "%2B", "%aa", "%FF", "%25", "+", "&=", " ", "🏍", '"', "\\", "\r\n"];
+    const event = structuredClone(cases[0].event);
+    event.request.uri = "/a/%C3%A1";
+    for (const a of parts) for (const b of parts) for (const c of parts) {
+      event.request.querystring = {
+        [a + b]: { value: c, multiValue: [{ value: c }, { value: "" }, { value: a + b + c }] },
+        extra: { value: b + a },
+      };
+      check(event, reference(structuredClone(event)));
+      if (pr === 45) {
+        delete event.request.querystring[a + b].multiValue;
+        check(event, reference(structuredClone(event)));
+      }
+    }
+  });
+}
+
+test("consulta em lote preserva delimitadores, controles e escapes nos limites dos blocos", () => {
+  const event = structuredClone(cases[0].event);
+  event.request.uri = "/";
+  for (const length of [127, 128, 129, 257]) {
+    const run = "%aF".repeat(length);
+    for (const value of [run + "%Z", "%" + run, run + "%2" + run, "%".repeat(length) + run]) {
+      event.request.querystring = { "%00%01": { value }, "&=": { value: "+%2B" } };
+      const safe = value.replace(/%(?![a-f0-9]{2})/gi, "%25");
+      const target = "https://mcospapas.com.br/?%00%01=" + safe + "&%26%3D=+%2B";
+      assert.equal(candidate(structuredClone(event)).headers.location.value, target);
+    }
+  }
+  event.request.querystring = {
+    "\x00": { value: "\x01" },
+    tag: { value: "%00", multiValue: [{ value: "%00" }, { value: "" }, { value: "%01" }] },
+  };
+  assert.equal(candidate(event).headers.location.value, "https://mcospapas.com.br/?%00=%01&tag=%00&tag=&tag=%01");
+});
