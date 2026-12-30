@@ -6,7 +6,9 @@ O workflow de produção roda em push para `main`. Configura Node.js 24, instala
 
 A chave exata `media-publica` e o prefixo `media-publica/` são reservados para mídias públicas carregadas diretamente no S3 por uma identidade autorizada para essa operação. Originais privados, evidências, backups e mídias administrativas usam seus próprios fluxos de armazenamento. O portal administrativo tem um ciclo independente e a compatibilidade futura depende da revisão da arquitetura e das permissões de cada ambiente. [Arquitetura administrativa](https://github.com/pedrocordova82/ospapas-site/blob/39e856d39d52066c30576d940ec345bb420e90ff/ADMIN_ARCHITECTURE.md)
 
-Caminhos planejados para a etapa futura, todos ainda pendentes de criação.
+## Vídeos Full HD da etapa 03.05
+
+A release usa as chaves abaixo no domínio `https://mcospapas.com.br/`. Os vídeos 01 e 02 pertencem à posse da Diretoria em Brasília. Os vídeos 03 e 05 pertencem à ação do Centro Espírita André Luiz na página de Filantropia. A publicação depende da aprovação do PR e do deploy.
 
 - `media-publica/brasilia/eventos/posse-diretoria-2026-12-05/video-01-v1.mp4`
 - `media-publica/brasilia/eventos/posse-diretoria-2026-12-05/video-02-v1.mp4`
@@ -65,7 +67,7 @@ Confirmar que a role continua autorizada a publicar e remover artefatos estátic
 5. Homologar o prefixo com um objeto de teste autorizado.
 6. Somente então enviar os vídeos definitivos.
 
-Em rollback de conteúdo, preservar a versão protegida do workflow, mesmo que a release de conteúdo anterior seja restaurada.
+Para reverter a publicação, criar uma branch a partir de `main` e executar `git revert <commit-da-publicação>` (ou `git revert -m 1 <merge-commit>` para um merge com dois pais). Confirmar as referências locais e os MP4 antigos em `web/public/images/`, validar a exportação e abrir um PR para `main`. Preservar o workflow protegido e os quatro objetos Full HD no S3.
 
 ## Homologação futura e operação
 
@@ -82,5 +84,3 @@ Para uploads definitivos, usar a identidade autorizada e uma chave nova por vers
 Os quatro comandos S3 foram testados com AWS CLI 1.46.3 e Moto 5.2.7 em loopback, com credenciais sintéticas. O teste conferiu inventário, bytes, cabeçalhos, ETags, metadados e tags antes e depois, inclusive com entradas locais conflitantes. A distribuição da AWS CLI do runner, as políticas IAM e o comportamento real de origem, cache, Range e retenção precisam da homologação descrita acima.
 
 A alteração tem custo incremental de infraestrutura previsto de **R$ 0,00**. O teto de **R$ 50,00 mensais** é global. Antes dos uploads, estimar e acompanhar armazenamento de versões e objetos de teste, volume de reprodução, solicitações Range, transferência, cache e recarga da origem após invalidações. Considerar franquias, câmbio, tributos e os demais serviços no cálculo. [Estimativa administrativa](https://github.com/pedrocordova82/ospapas-site/blob/39e856d39d52066c30576d940ec345bb420e90ff/ADMIN_COST_ESTIMATE.md)
-
-A conversão Full HD, a conferência audiovisual da ordem da posse, o upload dos quatro MP4 e a integração das URLs ficam para a Correção 03.

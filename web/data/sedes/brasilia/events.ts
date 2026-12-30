@@ -3,6 +3,8 @@ import type { EventGalleryItem } from "@/components/ui/EventGalleryModal";
 const sedeAberta110426BasePath = "/images/brasilia/events/sede-aberta-11-04-26";
 const visitaMcbda210326BasePath = "/images/brasilia/events/visita-mcbda-11-03-26";
 const posseDiretoriaBasePath = "/images/brasilia/events/posse-diretoria-05-12-2026";
+const posseDiretoriaVideoBaseUrl =
+  "https://mcospapas.com.br/media-publica/brasilia/eventos/posse-diretoria-2026-12-05";
 
 const posseDiretoriaImages = [
   `${posseDiretoriaBasePath}/imagem-01.webp`,
@@ -69,14 +71,14 @@ export const brasiliaEvents: EventGalleryItem[] = [
     videosAfterImageCount: 2,
     videos: [
       {
-        src: `${posseDiretoriaBasePath}/video-01.mp4`,
+        src: `${posseDiretoriaVideoBaseUrl}/video-01-v1.mp4`,
         poster: `${posseDiretoriaBasePath}/poster-video-01.webp`,
         posterAlt: "Cardeal Kátia fala diante da bandeira do MC Os Papas",
         label: "Pronunciamento da Cardeal Kátia na posse da Diretoria Regional Brasília",
         type: "video/mp4",
       },
       {
-        src: `${posseDiretoriaBasePath}/video-02.mp4`,
+        src: `${posseDiretoriaVideoBaseUrl}/video-02-v1.mp4`,
         poster: `${posseDiretoriaBasePath}/poster-video-02.webp`,
         posterAlt: "Cardeal Kátia recebe o colete diante da bandeira do MC Os Papas",
         label: "Cerimônia de passagem da Diretoria Regional Brasília para a Cardeal Kátia",
