@@ -2,6 +2,7 @@
 
 import Image from "next/image";
 import { useCallback, useEffect, useId, useRef, useState } from "react";
+import GalleryVideo from "@/components/ui/GalleryVideo";
 
 export type EventGalleryVideo = {
   src: string;
@@ -156,20 +157,14 @@ export default function EventGalleryModal({ event, onClose }: EventGalleryModalP
             {currentMedia.posterAlt ? (
               <span className="sr-only" id={posterDescriptionId}>{currentMedia.posterAlt}</span>
             ) : null}
-            <video
+            <GalleryVideo
               key={currentMedia.src}
-              controls
-              controlsList="nodownload"
-              playsInline
-              preload="metadata"
+              src={currentMedia.src}
+              type={currentMedia.type}
               poster={currentMedia.poster}
-              aria-label={currentMedia.label}
-              aria-describedby={currentMedia.posterAlt ? posterDescriptionId : undefined}
-              className="max-h-full max-w-full rounded-lg border border-white/10 bg-black object-contain shadow-2xl shadow-black/60"
-            >
-              <source src={currentMedia.src} type={currentMedia.type ?? "video/mp4"} />
-              Seu navegador não oferece suporte à reprodução deste vídeo.
-            </video>
+              label={currentMedia.label}
+              describedBy={currentMedia.posterAlt ? posterDescriptionId : undefined}
+            />
           </>
         )}
       </div>
